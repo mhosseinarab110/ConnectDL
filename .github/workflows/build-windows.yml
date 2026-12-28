@@ -1,0 +1,50 @@
+name: Build ConnectDL.exe (Windows)
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python deps
+        run: pip install -r requirements-windows.txt
+      - name: Download static ffmpeg/ffprobe
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-extract
+          New-Item -ItemType Directory -Force vendor | Out-Null
+          $bin = Get-ChildItem ffmpeg-extract -Recurse -Directory -Filter bin | Select-Object -First 1
+          Copy-Item "$($bin.FullName)\ffmpeg.exe" vendor\
+          Copy-Item "$($bin.FullName)\ffprobe.exe" vendor\
+          vendor\ffmpeg.exe -version | Select-Object -First 1
+      - name: Install LibreOffice
+        shell: pwsh
+        run: choco install libreoffice-fresh -y --no-progress
+      - name: Strip LibreOffice to conversion subset
+        shell: pwsh
+        run: python strip-libreoffice.py "C:\Program Files\LibreOffice" vendor\libreoffice
+      - name: Smoke test stripped soffice PPTX->PDF
+        shell: pwsh
+        run: |
+          python -c "from pptx import Presentation; p=Presentation(); s=p.slides.add_slide(p.slide_layouts[1]); s.shapes.title.text='ConnectDL smoke'; s.placeholders[1].text='PPTX conversion test'; p.save('smoke.pptx')"
+          vendor\libreoffice\program\soffice.exe --headless --norestore "-env:UserInstallation=file:///C:/lo-profile" --convert-to pdf --outdir smoke-out smoke.pptx
+          if (-not (Test-Path smoke-out\smoke.pdf)) { throw "stripped LibreOffice failed PPTX->PDF" }
+          Get-Item smoke-out\smoke.pdf | Select-Object Name,Length
+      - name: Make icon.ico
+        shell: pwsh
+        run: python -c "from PIL import Image; Image.open('icon.png').save('icon.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
+      - name: Build ConnectDL.exe (onefile)
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm ConnectDL.spec
+          Get-Item dist\ConnectDL.exe | Select-Object Name,@{n='MB';e={[math]::Round($_.Length/1MB)}}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ConnectDL-exe
+          path: dist/ConnectDL.exe
