@@ -11,11 +11,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ConnectDL-exe
-          run-id: 52341495978
+          run-id: 52357957536
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Upload exe to release v0.1.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -la
-          gh release upload v0.1.0 ConnectDL.exe --clobber --repo ${{ github.repository }}
+          zip -9 ConnectDL.zip ConnectDL.exe
+          ls -la ConnectDL.exe ConnectDL.zip
+          gh release upload v0.1.0 ConnectDL.exe ConnectDL.zip --clobber --repo ${{ github.repository }}
