@@ -4983,6 +4983,31 @@ def main(argv=None):
     با --keep-intermediates در --cli، فایل‌های موقت بعد از ضبط نگه
     داشته می‌شوند (برای عیب‌یابی)."""
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "--selftest":
+        # CI smoke test: import everything the recorder needs and
+        # run its --help, writing result to selftest.txt. Never
+        # raises, so a frozen windowed exe shows no error dialog
+        # that would hang CI; exit code carries pass/fail.
+        try:
+            import wave  # noqa: F401  (the module missing in v0.1.0)
+            import runpy
+            for _name in ("stdout", "stderr"):
+                if getattr(sys, _name, None) is None:
+                    setattr(sys, _name, open(os.devnull, "w"))
+            sys.argv = [RECORDER_PATH, "--help"]
+            try:
+                runpy.run_path(RECORDER_PATH, run_name="__main__")
+            except SystemExit as _e:
+                if int(_e.code or 0) != 0:
+                    raise RuntimeError("recorder --help exit %s" % _e.code)
+            open("selftest.txt", "w").write("OK\n")
+            return 0
+        except BaseException as _e:  # noqa: BLE001
+            try:
+                open("selftest.txt", "w").write("FAIL %r\n" % (_e,))
+            except Exception:
+                pass
+            return 1
     if argv and argv[0] == "--recorder":
         # Frozen windowed exe has no console: stdout/stderr may be
         # None and any print (e.g. argparse --help) would crash.
