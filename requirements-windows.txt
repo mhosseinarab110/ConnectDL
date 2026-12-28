@@ -3,3 +3,4 @@ PyMuPDF>=1.24
 pyinstaller>=6.6
 python-pptx>=1.0
 Pillow>=10.0
+certifi>=2024.2.2
