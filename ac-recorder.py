@@ -85,7 +85,13 @@ def bundled_tool_path(name):
     return None
 
 def tool_path(name):
-    """اول ابزار همراه، بعد PATH سیستم."""
+    """اول ابزار همراه، بعد PATH سیستم. در ویندوز soffice.com
+    بر soffice.exe ترجیح دارد: نسخهٔ exe لانچر گرافیکی است و
+    تبدیل headless ممکن است قبل از ساخته‌شدن خروجی برگردد."""
+    if name == "soffice" and os.name == "nt":
+        return (bundled_tool_path("soffice.com")
+                or shutil.which("soffice.com")
+                or bundled_tool_path(name) or shutil.which(name))
     return bundled_tool_path(name) or shutil.which(name)
 
 def _file_url(path):
