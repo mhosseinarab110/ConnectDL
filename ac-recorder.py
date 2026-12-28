@@ -80,6 +80,23 @@ def _force_utf8_stdio():
 
 _force_utf8_stdio()
 
+
+def _ssl_context():
+    """TLS context with bundled CA (certifi) — frozen Windows Python
+    has no local issuer store (CERTIFICATE_VERIFY_FAILED on
+    vc11.sbu.ac.ir); fall back to system store if certifi absent."""
+    try:
+        import certifi
+        cafile = certifi.where()
+        if cafile and os.path.isfile(cafile):
+            return ssl.create_default_context(cafile=cafile)
+    except Exception:
+        pass
+    return ssl.create_default_context()
+
+def _https_handler():
+    return urllib.request.HTTPSHandler(context=_ssl_context())
+
 VERSION = "0.1.0"
 
 # --- ابزارهای همراه (بیلد ویندوز تک‌فایل) ---
@@ -637,7 +654,7 @@ class WSClient:
             try:
                 raw = _connect_ipv4_first(self.host, self.port, self.timeout)
                 if self.scheme == "wss":
-                    ctx = ssl.create_default_context()
+                    ctx = _ssl_context()
                     raw = ctx.wrap_socket(raw, server_hostname=self.host)
                 self.ws_via = "direct"
             except Exception as e:
@@ -667,7 +684,7 @@ class WSClient:
                 raw = _connect_via_proxy(cfg, self.host, self.port,
                                          self.timeout)
                 if self.scheme == "wss":
-                    ctx = ssl.create_default_context()
+                    ctx = _ssl_context()
                     raw = ctx.wrap_socket(raw, server_hostname=self.host)
                 self.ws_via = "proxy"
             except Exception as e:
@@ -975,6 +992,7 @@ def _make_opener(jar, referer=None):
     فرستاده نمی‌شود، چون مسیر fetch آن را decompress نمی‌کند."""
     opener = urllib.request.build_opener(
         _SessionPreservingRedirectHandler(),
+        _https_handler(),
         urllib.request.HTTPCookieProcessor(jar))
     headers = [("User-Agent", FIREFOX_USER_AGENT),
                ("Accept", "text/html,application/xhtml+xml,"
@@ -1306,7 +1324,7 @@ def download_true_check(opener_url, out_name, timeout=20):
         (parts.scheme, parts.netloc, parts.path,
          urllib.parse.urlencode(q), parts.fragment))
     jar = CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener = urllib.request.build_opener(_https_handler(), urllib.request.HTTPCookieProcessor(jar))
     opener.addheaders = [("User-Agent", FIREFOX_USER_AGENT),
                          ("Accept", "text/html,application/xhtml+xml,"
                           "application/xml;q=0.9,*/*;q=0.8"),
