@@ -6,6 +6,11 @@
 import os
 
 datas = [("ac-recorder.py", "."), ("icon.png", ".")]
+try:
+    import certifi as _certifi
+    datas.append((_certifi.where(), "certifi"))
+except Exception:
+    pass
 for name in ("ffmpeg.exe", "ffprobe.exe"):
     p = os.path.join("vendor", name)
     if os.path.isfile(p):
@@ -22,7 +27,7 @@ a = Analysis(
     # ac-recorder.py is bundled as data and run via runpy, so PyInstaller
     # does not analyze its imports: list every module app.py +
     # ac-recorder.py import (missing 'wave' broke v0.1.0 startup).
-    hiddenimports=['fitz', 'wave', 'chunk', 'audioop', 'argparse', 'base64', 'concurrent.futures', 'datetime', 'glob', 'hashlib', 'html', 'http.client', 'http.cookiejar', 'json', 'os', 'queue', 're', 'select', 'shutil', 'signal', 'socket', 'ssl', 'struct', 'subprocess', 'sys', 'tempfile', 'threading', 'time', 'urllib.error', 'urllib.parse', 'urllib.request', 'xml.etree.ElementTree', 'zipfile', 'inspect', 'runpy', 'importlib.util', 'zlib', 'encodings.idna', 'http.cookies', 'email.message', 'mimetypes', '_ssl', '_socket', 'selectors', 'concurrent', 'xml.etree'],
+    hiddenimports=['certifi', 'fitz', 'wave', 'chunk', 'audioop', 'argparse', 'base64', 'concurrent.futures', 'datetime', 'glob', 'hashlib', 'html', 'http.client', 'http.cookiejar', 'json', 'os', 'queue', 're', 'select', 'shutil', 'signal', 'socket', 'ssl', 'struct', 'subprocess', 'sys', 'tempfile', 'threading', 'time', 'urllib.error', 'urllib.parse', 'urllib.request', 'xml.etree.ElementTree', 'zipfile', 'inspect', 'runpy', 'importlib.util', 'zlib', 'encodings.idna', 'http.cookies', 'email.message', 'mimetypes', '_ssl', '_socket', 'selectors', 'concurrent', 'xml.etree'],
     hookspath=[],
     runtime_hooks=[],
     excludes=["tkinter"],
