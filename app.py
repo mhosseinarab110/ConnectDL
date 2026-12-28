@@ -5002,7 +5002,8 @@ def main(argv=None):
                     raise RuntimeError("recorder --help exit %s" % _e.code)
             for _d in (os.getcwd(), os.path.dirname(os.path.abspath(sys.executable))):
                 try:
-                    open(os.path.join(_d, "selftest.txt"), "w").write("OK\n")
+                    with open(os.path.join(_d, "selftest.txt"), "w") as _f:
+                        _f.write("OK\n")
                 except Exception:
                     pass
             return 0
@@ -5010,7 +5011,8 @@ def main(argv=None):
             try:
                 for _d in (os.getcwd(), os.path.dirname(os.path.abspath(sys.executable))):
                     try:
-                        open(os.path.join(_d, "selftest.txt"), "w").write("FAIL %r\n" % (_e,))
+                        with open(os.path.join(_d, "selftest.txt"), "w") as _f:
+                            _f.write("FAIL %r\n" % (_e,))
                     except Exception:
                         pass
             except Exception:
