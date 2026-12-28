@@ -58,6 +58,28 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.cookiejar import Cookie, CookieJar
 
+
+def _force_utf8_stdio():
+    """Windows cp1252 console/pipe must never crash Persian logs:
+    force stdout/stderr to UTF-8 (replace on error); windowed exe
+    may have None streams -> devnull."""
+    for _name in ("stdout", "stderr"):
+        _s = getattr(sys, _name, None)
+        if _s is None:
+            try:
+                setattr(sys, _name, open(os.devnull, "w",
+                                         encoding="utf-8",
+                                         errors="replace"))
+            except Exception:
+                pass
+            continue
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+_force_utf8_stdio()
+
 VERSION = "0.1.0"
 
 # --- ابزارهای همراه (بیلد ویندوز تک‌فایل) ---
@@ -7446,7 +7468,7 @@ def _probe_media_json(path):
              "avg_frame_rate,r_frame_rate,sample_rate,channels",
              "-show_entries", "format=duration",
              "-of", "json", str(path)],
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         if r.returncode != 0:
             return None
         return json.loads(r.stdout or "{}")
@@ -7512,7 +7534,7 @@ def _ffmpeg_encoder_names(runner=None):
     _run = runner or subprocess.run
     try:
         _r = _run([_ffmpeg, "-hide_banner", "-encoders"],
-                  capture_output=True, text=True, timeout=30)
+                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         return parse_ffmpeg_encoders(
             (_r.stdout or "") + "\n" + (_r.stderr or ""))
     except Exception:
@@ -7579,7 +7601,7 @@ def _run_encoder_test(name, device=None, runner=None):
     _run = runner or subprocess.run
     try:
         _r = _run(encoder_test_command(name, device, _ffmpeg),
-                  capture_output=True, text=True, timeout=30)
+                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         return _r.returncode == 0
     except Exception:
         return False
@@ -7824,7 +7846,7 @@ def _run_ffmpeg(argv, timeout=1800, global_args=None,
     if progress_callback is None and not log_output:
         return subprocess.run(
             [ffmpeg, "-y", "-v", "error"] + _global + _argv,
-            capture_output=True, text=True, timeout=timeout)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     _level = "info" if log_output else "error"
     _cmd = ([ffmpeg, "-y", "-hide_banner", "-v", _level, "-nostats",
              "-progress", "pipe:1"] + _global + _argv)
@@ -9349,7 +9371,7 @@ def pdf_page_count(pdf_path):
         pass
     try:
         _r = subprocess.run([tool_path("pdfinfo") or "pdfinfo", str(pdf_path)],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         for _line in (_r.stdout or "").splitlines():
             if _line.lower().startswith("pages:"):
                 return int(_line.split(":", 1)[1].strip())
@@ -9414,7 +9436,7 @@ def render_pdf_page_detailed(pdf_path, page_no, out_dir,
     def _try_tool(tool, argv, timeout=300, dpi_used=None):
         _clean_old()
         try:
-            _r = _run(argv, capture_output=True, text=True,
+            _r = _run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                       timeout=timeout)
         except Exception as _e:
             _attempts.append(_render_attempt_record(
@@ -9495,7 +9517,7 @@ def render_pdf_page_detailed(pdf_path, page_no, out_dir,
                          "--convert-to", "pdf", "--outdir", _tmpdir,
                          str(pdf_path)]
                 try:
-                    _r = _run(_argv, capture_output=True, text=True,
+                    _r = _run(_argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=300)
                     _attempts.append(_render_attempt_record(
                         "soffice-pdf-repair", _argv,
@@ -9560,7 +9582,7 @@ def convert_pptx_to_pdf_detailed(pptx_path, out_dir, timeout=240,
                  "--convert-to", _fmt, "--outdir", str(out_dir),
                  str(pptx_path)]
         try:
-            _r = _run(_argv, capture_output=True, text=True,
+            _r = _run(_argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                       timeout=timeout)
             _ok = _r.returncode == 0 and os.path.exists(_pdf)
             _attempts.append(_render_attempt_record(
@@ -12129,8 +12151,8 @@ def main():
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
     session = dict(urllib.parse.parse_qsl(parts.query)).get("session", "")
-    if not host:
-        log("خطا: هاست در URL پیدا نشد.")
+    if parts.scheme not in ("http", "https") or not host:
+        log("خطا: لینک کلاس درست نیست؛ لینک کامل ضبط را از مرورگر کپی کن.")
         return 2
     if "session=" not in url:
         warn("در لینک ?session= دیده نشد؛ لینک را دقیقاً از نوار آدرس مرورگر "
@@ -16438,6 +16460,17 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except SystemExit:
+        raise
+    except BaseException as _e:  # Persian error, never traceback dialog
+        try:
+            log(f"خطا: {_e} — دانلود کامل نشد؛ لینک تازه بگیر و دوباره تلاش کن.")
+        except Exception:
+            pass
+        sys.exit(1)
 
 
