@@ -50,15 +50,27 @@ jobs:
           pyinstaller --noconfirm ConnectDL.spec
           Get-Item dist\ConnectDL.exe | Select-Object Name,@{n='MB';e={[math]::Round($_.Length/1MB)}}
 
-      - name: Smoke test exe recorder imports
+      - name: Smoke test exe recorder imports (cp1252 locale)
         timeout-minutes: 5
         shell: pwsh
+        env:
+          PYTHONIOENCODING: cp1252
+          QT_QPA_PLATFORM: offscreen
         run: |
           $p = Start-Process dist\ConnectDL.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke-help.txt -RedirectStandardError smoke-help-err.txt
           Start-Sleep -Seconds 3; Write-Host "cwd=$PWD"; Get-ChildItem -Recurse -Filter 'selftest*.txt' | Select-Object FullName,Length; Get-ChildItem -Recurse -Filter selftest.txt -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.FullName; Get-Content $_.FullName }; Get-Content smoke-help.txt -ErrorAction SilentlyContinue | Select-Object -First 5
           Get-Content smoke-help-err.txt -ErrorAction SilentlyContinue | Select-Object -First 20
           if ($p.ExitCode -ne 0) { throw "ConnectDL.exe --selftest failed exit=$($p.ExitCode) (missing bundled module?)" }
+          $st = Get-Content selftest.txt -Raw -Encoding UTF8
+          if ($st -notmatch 'OK') { throw "selftest.txt not OK: $st" }
+          if ($st -notmatch ([char]0x0646)) { throw "Persian log line missing under cp1252: $st" }
+          foreach ($need in 'ffmpeg-version-ok','soffice=','invalid-link-persian-ok','gui-window-ok') { if ($st -notmatch [regex]::Escape($need)) { throw "selftest missing $need : $st" } }
+          if (-not (Test-Path selftest-gui.png)) { throw "GUI screenshot missing" }
+          Write-Host "cp1252 Persian log OK: $st"
       - uses: actions/upload-artifact@v4
         with:
           name: ConnectDL-exe
-          path: dist/ConnectDL.exe
+          path: |
+            dist/ConnectDL.exe
+            selftest-gui.png
+            selftest.txt
