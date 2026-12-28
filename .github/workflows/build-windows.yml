@@ -33,7 +33,12 @@ jobs:
         shell: pwsh
         run: |
           python -c "from pptx import Presentation; p=Presentation(); s=p.slides.add_slide(p.slide_layouts[1]); s.shapes.title.text='ConnectDL smoke'; s.placeholders[1].text='PPTX conversion test'; p.save('smoke.pptx')"
-          vendor\libreoffice\program\soffice.exe --headless --norestore "-env:UserInstallation=file:///C:/lo-profile" --convert-to pdf --outdir smoke-out smoke.pptx
+          New-Item -ItemType Directory -Force smoke-out | Out-Null
+          $soffice = if (Test-Path vendor\libreoffice\program\soffice.com) { "vendor\libreoffice\program\soffice.com" } else { "vendor\libreoffice\program\soffice.exe" }
+          Write-Host "using $soffice"
+          $p = Start-Process $soffice -ArgumentList '--headless','--norestore','-env:UserInstallation=file:///C:/lo-profile','--convert-to','pdf','--outdir',"$PWD\smoke-out","$PWD\smoke.pptx" -Wait -PassThru -NoNewWindow
+          Write-Host "soffice exit=$($p.ExitCode)"
+          Get-ChildItem smoke-out | Select-Object Name,Length
           if (-not (Test-Path smoke-out\smoke.pdf)) { throw "stripped LibreOffice failed PPTX->PDF" }
           Get-Item smoke-out\smoke.pdf | Select-Object Name,Length
       - name: Make icon.ico
