@@ -60,6 +60,28 @@ try:
 except ImportError:
     PYQT6_AVAILABLE = False
 
+
+def _force_utf8_stdio():
+    """Windows cp1252 console/pipe must never crash Persian logs:
+    force stdout/stderr to UTF-8 (replace on error); windowed exe
+    may have None streams -> devnull."""
+    for _name in ("stdout", "stderr"):
+        _s = getattr(sys, _name, None)
+        if _s is None:
+            try:
+                setattr(sys, _name, open(os.devnull, "w",
+                                         encoding="utf-8",
+                                         errors="replace"))
+            except Exception:
+                pass
+            continue
+        try:
+            _s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+_force_utf8_stdio()
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 _MEIPASS = getattr(sys, "_MEIPASS", None)
 RECORDER_PATH = os.path.join(_MEIPASS or APP_DIR, "ac-recorder.py")
@@ -88,6 +110,12 @@ def recorder_command(link, stem, segments):
     if getattr(sys, "frozen", False):
         return [sys.executable, "--recorder"] + args
     return [sys.executable, "-u", RECORDER_PATH] + args
+def _recorder_env():
+    """Recorder child always speaks UTF-8, whatever the Windows
+    locale/codepage (cp1252 crashed Persian log lines)."""
+    return {**os.environ, "PYTHONUNBUFFERED": "1",
+            "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+
 DEFAULT_STEM = "lecture1"
 DEFAULT_SEGMENTS = 10
 # بعد از توقف، recorder از دانلودشده‌ها MP4 می‌سازد و
@@ -3004,7 +3032,7 @@ def send_desktop_notification(title, body, tray=None, which=None,
             if icon_path and os.path.isfile(icon_path):
                 _argv += ["-i", str(icon_path)]
             _argv += [str(title), str(body)]
-            _run(_argv, capture_output=True, text=True, timeout=5)
+            _run(_argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             return "notify-send"
         except Exception:
             return None
@@ -3069,7 +3097,7 @@ def mp4_info(path):
             out = subprocess.run(
                 [ffprobe, "-v", "error", "-show_entries",
                  "format=duration", "-of", "json", path],
-                capture_output=True, text=True, timeout=30)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             duration = float(json.loads(out.stdout)
                              ["format"]["duration"])
         except Exception:
@@ -3458,8 +3486,8 @@ def run_recorder(link, stem, segments=DEFAULT_SEGMENTS):
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True, bufsize=1,
-        env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        text=True, encoding="utf-8", errors="replace", bufsize=1,
+        env=_recorder_env())
     _last_progress = [None]
     _stats_state = {}
 
@@ -3746,8 +3774,8 @@ if PYQT6_AVAILABLE:
                 self.proc = self.popen_factory(
                     cmd, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, text=True, bufsize=1,
-                    env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                    stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                    env=_recorder_env())
             except Exception as e:
                 self.line_received.emit(
                     f"خطا در اجرای recorder: {e}")
@@ -3890,6 +3918,36 @@ if PYQT6_AVAILABLE:
             QTimer.singleShot(0, self.link_edit.setFocus)
 
         # ---------- ساخت رابط ----------
+
+        def _refresh_layout_deep(self):
+            """Windows/RDP: layout computed before font/DPI settled
+            clips Persian text top/bottom until maximize/minimize.
+            Force the same recalculation automatically."""
+            try:
+                for _w in [self] + self.findChildren(QWidget):
+                    try:
+                        _fm = _w.fontMetrics()
+                        _need = _fm.height() + 10
+                        if isinstance(_w, (QLabel, QPushButton, QLineEdit)):
+                            if _w.minimumHeight() < _need:
+                                _w.setMinimumHeight(_need)
+                        _w.style().unpolish(_w); _w.style().polish(_w)
+                        _lay = _w.layout()
+                        if _lay is not None:
+                            _lay.invalidate(); _lay.activate()
+                        _w.updateGeometry()
+                    except Exception:
+                        pass
+                if self.layout() is not None:
+                    self.layout().invalidate(); self.layout().activate()
+                self.updateGeometry(); self.repaint()
+            except Exception:
+                pass
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            for _ms in (0, 120, 500):
+                QTimer.singleShot(_ms, self._refresh_layout_deep)
 
         def _card(self, title):
             _frame = QFrame()
@@ -4973,8 +5031,24 @@ def gui_main(argv=None):
         app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
     except Exception:
         pass
+    def _hook(_t, _v, _tb):
+        try:
+            import traceback as _tr
+            with open(os.path.join(os.getcwd(), "connectdl-error.log"),
+                      "a", encoding="utf-8", errors="replace") as _f:
+                _tr.print_exception(_t, _v, _tb, file=_f)
+        except Exception:
+            pass
+        try:
+            print(with_log_timestamp(
+                f"خطای پیش‌بینی‌نشده: {_v} — برنامه ادامه می‌دهد؛ "
+                "جزئیات در connectdl-error.log است."))
+        except Exception:
+            pass
+    sys.excepthook = _hook
     win = RecorderWindow()
     win.show()
+    QTimer.singleShot(0, win._refresh_layout_deep)
     return app.exec()
 
 
@@ -4990,6 +5064,9 @@ def main(argv=None):
         # that would hang CI; exit code carries pass/fail.
         try:
             import wave  # noqa: F401  (the module missing in v0.1.0)
+            # Persian log line must survive a cp1252 locale
+            # (CI runs this with PYTHONIOENCODING=cp1252).
+            print("ConnectDL \u0646\u0633\u062e\u0647 0.1.0 \u2014 \u0634\u0631\u0648\u0639", flush=True)
             import runpy
             _sink = open(os.path.join(os.getcwd(), "selftest-help.txt"),
                          "w", encoding="utf-8", errors="replace")
@@ -5001,10 +5078,57 @@ def main(argv=None):
             except SystemExit as _e:
                 if int(_e.code or 0) != 0:
                     raise RuntimeError("recorder --help exit %s" % _e.code)
+            _checks = []
+            # bundled tools must be discoverable inside frozen exe
+            if getattr(sys, "frozen", False):
+                for _tool in ("ffmpeg", "ffprobe"):
+                    _tp = bundled_tool_path(_tool)
+                    if not _tp:
+                        raise RuntimeError("bundled %s not found" % _tool)
+                    _checks.append("%s=%s" % (_tool, _tp))
+                _ff = subprocess.run([bundled_tool_path("ffmpeg"), "-version"],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=60)
+                if _ff.returncode != 0 or "ffmpeg version" not in (_ff.stdout or ""):
+                    raise RuntimeError("bundled ffmpeg -version failed")
+                _checks.append("ffmpeg-version-ok")
+                _so = None
+                for _cand in ("soffice.com", "soffice.exe", "soffice"):
+                    _so = bundled_tool_path(_cand.replace(".exe", "")) or _so
+                    _p2 = os.path.join(_MEIPASS or "", "libreoffice", "program", _cand)
+                    if os.path.isfile(_p2):
+                        _so = _p2; break
+                if not _so:
+                    raise RuntimeError("bundled soffice not found")
+                _checks.append("soffice=%s" % _so)
+            # invalid link: Persian error, exit 2, no traceback
+            _cmd = ([sys.executable, "--recorder"] if getattr(sys, "frozen", False)
+                    else [sys.executable, "-u", os.path.abspath(__file__), "--recorder"])
+            _bad = subprocess.run(_cmd + ["not-a-link", "-o",
+                    os.path.join(os.getcwd(), "selftest-bad")],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=120, env=_recorder_env())
+            _out = (_bad.stdout or "") + (_bad.stderr or "")
+            if _bad.returncode != 2 or "Traceback" in _out or "\u062e\u0637\u0627" not in _out:
+                raise RuntimeError("invalid-link path bad rc=%s out=%r" % (_bad.returncode, _out[:400]))
+            _checks.append("invalid-link-persian-ok")
+            # GUI construct + screenshot (offscreen in CI)
+            if PYQT6_AVAILABLE:
+                os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+                _app = QApplication.instance() or QApplication([])
+                _fam, _line = register_bundled_fonts()
+                _app.setFont(QFont(_fam or "Vazirmatn", 10))
+                _win = RecorderWindow(); _win.show()
+                _win._refresh_layout_deep(); _app.processEvents()
+                _shot = os.path.join(os.getcwd(), "selftest-gui.png")
+                if not _win.grab().save(_shot) or os.path.getsize(_shot) < 1000:
+                    raise RuntimeError("GUI screenshot failed")
+                _checks.append("gui-window-ok font=%s" % (_fam or "system"))
+                _win.close()
             for _d in (os.getcwd(), os.path.dirname(os.path.abspath(sys.executable))):
                 try:
-                    with open(os.path.join(_d, "selftest.txt"), "w") as _f:
-                        _f.write("OK\n")
+                    with open(os.path.join(_d, "selftest.txt"), "w", encoding="utf-8") as _f:
+                        _f.write("OK ConnectDL \u0646\u0633\u062e\u0647 0.1.0 \u2014 \u0634\u0631\u0648\u0639 " + " ".join(_checks) + "\n")
                 except Exception:
                     pass
             return 0
@@ -5012,7 +5136,7 @@ def main(argv=None):
             try:
                 for _d in (os.getcwd(), os.path.dirname(os.path.abspath(sys.executable))):
                     try:
-                        with open(os.path.join(_d, "selftest.txt"), "w") as _f:
+                        with open(os.path.join(_d, "selftest.txt"), "w", encoding="utf-8", errors="replace") as _f:
                             _f.write("FAIL %r\n" % (_e,))
                     except Exception:
                         pass
@@ -5025,7 +5149,7 @@ def main(argv=None):
         for _name in ("stdout", "stderr"):
             if getattr(sys, _name, None) is None:
                 try:
-                    setattr(sys, _name, open(os.devnull, "w"))
+                    setattr(sys, _name, open(os.devnull, "w", encoding="utf-8", errors="replace"))
                 except Exception:
                     pass
         import runpy
@@ -5034,6 +5158,16 @@ def main(argv=None):
             runpy.run_path(RECORDER_PATH, run_name="__main__")
         except SystemExit as _e:
             return int(_e.code or 0)
+        except KeyboardInterrupt:
+            return 130
+        except BaseException as _e:  # no PyInstaller dialog/traceback
+            try:
+                print(with_log_timestamp(
+                    f"خطا: {_e} — دانلود انجام نشد؛ لینک تازه بگیر و دوباره تلاش کن."),
+                    flush=True)
+            except Exception:
+                pass
+            return 1
         return 0
     if "--cli" in argv:
         return cli_main(argv)
@@ -5041,4 +5175,15 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except SystemExit:
+        raise
+    except BaseException as _e:
+        try:
+            print(f"خطا: {_e} — برنامه بسته شد؛ دوباره اجرا کن.", flush=True)
+        except Exception:
+            pass
+        sys.exit(1)
