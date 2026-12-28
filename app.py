@@ -2243,8 +2243,10 @@ def gui_stylesheet(dark=True):
     QWidget#wizardPage { background: %(bg)s;
                          border: 1px solid %(border)s;
                          border-radius: 14px; }
-    QLabel { background: transparent; }
-    QLabel#titleLabel { font-size: 22px; font-weight: 700; }
+    QLabel { background: transparent; padding-top: 3px;
+             padding-bottom: 3px; }
+    QLabel#titleLabel { font-size: 22px; font-weight: 700;
+                        padding-top: 8px; padding-bottom: 8px; }
     QLabel#subtitleLabel { color: %(muted)s; font-size: 13px; }
     QLabel#sectionTitle { font-size: 15px; font-weight: 700; }
     QLabel#fieldLabel { color: %(muted)s; font-weight: 600; }
@@ -2264,12 +2266,12 @@ def gui_stylesheet(dark=True):
     QLabel#warningBanner {
         background: %(warn_bg)s; color: %(warn_text)s;
         border: 1px solid %(warn_border)s; border-radius: 10px;
-        padding: 9px 12px; }
+        padding: 12px 12px; }
     /* نشانگر مراحل ویزارد: قرص‌های قابل کلیک؛ مرحلهٔ فعلی تأکیدی،
        مرحله‌های تمام‌شده روشن‌تر و مرحله‌های جلو کم‌رنگ‌اند. */
     QPushButton#stepPill {
         background: transparent; color: %(muted)s; border: none;
-        border-radius: 16px; padding: 7px 14px; font-weight: 600; }
+        border-radius: 16px; padding: 10px 14px; font-weight: 600; }
     QPushButton#stepPill[state="current"] {
         background: %(accent)s; color: white; border: none; }
     QPushButton#stepPill[state="done"] {
@@ -2283,7 +2285,7 @@ def gui_stylesheet(dark=True):
     QLineEdit, QSpinBox {
         background: %(input)s; color: %(text)s;
         border: 1px solid %(border)s; border-radius: 9px;
-        padding: 9px 11px; selection-background-color: %(accent)s; }
+        padding: 12px 11px; selection-background-color: %(accent)s; }
     QLineEdit:focus, QSpinBox:focus { border-color: %(accent)s; }
     QLineEdit:disabled, QSpinBox:disabled {
         background: %(disabled_bg)s; color: %(disabled_text)s;
@@ -2330,14 +2332,14 @@ def gui_stylesheet(dark=True):
     QPushButton {
         background: %(card)s; color: %(text)s;
         border: 1px solid %(border)s; border-radius: 10px;
-        padding: 9px 16px; font-weight: 600; }
+        padding: 12px 16px; font-weight: 600; }
     QPushButton:hover { border-color: %(accent)s; }
     QPushButton:disabled {
         background: %(disabled_bg)s; color: %(disabled_text)s;
         border: 1px dashed %(disabled_border)s; }
     QPushButton#startButton {
         background: %(accent)s; color: white; border: none;
-        padding: 11px 22px; }
+        padding: 14px 22px; }
     QPushButton#startButton:hover { background: %(accent_hover)s; }
     QPushButton#startButton:disabled {
         background: %(disabled_bg)s; color: %(disabled_text)s;
@@ -2346,7 +2348,7 @@ def gui_stylesheet(dark=True):
        معلوم باشد عمل نهایی است و با بعدی اشتباه گرفته نشود. */
     QPushButton#downloadButton {
         background: %(go)s; color: white; border: none;
-        padding: 11px 22px; }
+        padding: 14px 22px; }
     QPushButton#downloadButton:hover { background: %(go_hover)s; }
     QPushButton#downloadButton:disabled {
         background: %(disabled_bg)s; color: %(disabled_text)s;
@@ -2354,14 +2356,14 @@ def gui_stylesheet(dark=True):
     /* توقف هنگام اجرا فعال است و باید فعال دیده شود. */
     QPushButton#stopButton {
         color: %(danger)s; border: 1px solid %(danger)s;
-        padding: 11px 22px; }
+        padding: 14px 22px; }
     QPushButton#stopButton:hover { border-color: %(danger)s; }
     QPushButton#stopButton:disabled {
         background: %(disabled_bg)s; color: %(disabled_text)s;
         border: 1px dashed %(disabled_border)s; }
     QProgressBar {
         background: %(track)s; border: none; border-radius: 8px;
-        height: 16px; text-align: center; color: %(text)s;
+        height: 22px; text-align: center; color: %(text)s;
         font-weight: 700; }
     QProgressBar::chunk { border-radius: 8px; }
     QProgressBar#downloadBar::chunk { background: %(accent)s; }
@@ -2369,7 +2371,7 @@ def gui_stylesheet(dark=True):
     QPlainTextEdit#logView {
         background: %(input)s; color: %(muted)s;
         border: 1px solid %(border)s; border-radius: 10px;
-        padding: 8px; font-family: monospace; font-size: 12px; }
+        padding: 10px; font-family: monospace; font-size: 12px; }
     """ % c
 
 
@@ -4104,13 +4106,13 @@ if PYQT6_AVAILABLE:
             btn_row.setSpacing(12)
             self.another_button = QPushButton("دانلود کلاس دیگر")
             self.another_button.setObjectName("startButton")
-            self.another_button.setMinimumHeight(44)
+            self.another_button.setMinimumHeight(50)
             self.another_button.setMinimumWidth(190)
             self.another_button.setVisible(False)
             self.another_button.clicked.connect(self._on_another)
             self.stop_button = QPushButton("توقف")
             self.stop_button.setObjectName("stopButton")
-            self.stop_button.setMinimumHeight(44)
+            self.stop_button.setMinimumHeight(50)
             self.stop_button.setMinimumWidth(130)
             self.stop_button.setEnabled(False)
             self.stop_button.clicked.connect(self._on_stop)
@@ -4175,13 +4177,13 @@ if PYQT6_AVAILABLE:
             _nav = QHBoxLayout()
             _nav.setSpacing(12)
             self.prev_button = QPushButton("قبلی")
-            self.prev_button.setMinimumHeight(42)
+            self.prev_button.setMinimumHeight(48)
             self.prev_button.setMinimumWidth(110)
             self.prev_button.clicked.connect(
                 lambda: self._goto_step(self._step - 1))
             self.next_button = QPushButton("بعدی")
             self.next_button.setObjectName("startButton")
-            self.next_button.setMinimumHeight(42)
+            self.next_button.setMinimumHeight(48)
             self.next_button.setMinimumWidth(130)
             self.next_button.clicked.connect(self._on_next)
             # شروع دانلود دقیقاً همان جای «بعدی» و هم‌اندازهٔ آن
@@ -4189,7 +4191,7 @@ if PYQT6_AVAILABLE:
             # عمل نهایی معلوم باشد.
             self.start_button = QPushButton("شروع دانلود")
             self.start_button.setObjectName("downloadButton")
-            self.start_button.setMinimumHeight(42)
+            self.start_button.setMinimumHeight(48)
             self.start_button.setMinimumWidth(130)
             self.start_button.clicked.connect(self._on_start)
             _nav.addWidget(self.prev_button)
@@ -4231,7 +4233,7 @@ if PYQT6_AVAILABLE:
             _fnav = QHBoxLayout()
             _fnav.setSpacing(12)
             self.final_close_button = QPushButton("بستن")
-            self.final_close_button.setMinimumHeight(42)
+            self.final_close_button.setMinimumHeight(48)
             self.final_close_button.setMinimumWidth(110)
             self.final_close_button.clicked.connect(
                 self._on_final_close)
@@ -4239,7 +4241,7 @@ if PYQT6_AVAILABLE:
                 "دانلود کلاس دیگر")
             self.final_another_button.setObjectName(
                 "downloadButton")
-            self.final_another_button.setMinimumHeight(42)
+            self.final_another_button.setMinimumHeight(48)
             self.final_another_button.setMinimumWidth(160)
             self.final_another_button.clicked.connect(
                 self._on_another)
@@ -4268,7 +4270,7 @@ if PYQT6_AVAILABLE:
             self.link_edit.setLayoutDirection(
                 Qt.LayoutDirection.LeftToRight)
             self.link_edit.setAlignment(Qt.AlignmentFlag.AlignLeft)
-            self.link_edit.setMinimumHeight(42)
+            self.link_edit.setMinimumHeight(48)
             self.link_edit.textChanged.connect(
                 lambda _t: self._refresh_wizard())
             self.link_edit.returnPressed.connect(self._on_next)
@@ -4298,7 +4300,7 @@ if PYQT6_AVAILABLE:
             self.save_edit.setLayoutDirection(
                 Qt.LayoutDirection.LeftToRight)
             self.save_edit.setAlignment(Qt.AlignmentFlag.AlignLeft)
-            self.save_edit.setMinimumHeight(42)
+            self.save_edit.setMinimumHeight(48)
             self.save_edit.textChanged.connect(
                 lambda _t: self._refresh_wizard())
             self.save_edit.returnPressed.connect(self._on_next)
@@ -4982,6 +4984,14 @@ def main(argv=None):
     داشته می‌شوند (برای عیب‌یابی)."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "--recorder":
+        # Frozen windowed exe has no console: stdout/stderr may be
+        # None and any print (e.g. argparse --help) would crash.
+        for _name in ("stdout", "stderr"):
+            if getattr(sys, _name, None) is None:
+                try:
+                    setattr(sys, _name, open(os.devnull, "w"))
+                except Exception:
+                    pass
         import runpy
         sys.argv = [RECORDER_PATH] + argv[1:]
         try:
