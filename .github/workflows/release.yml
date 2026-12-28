@@ -17,7 +17,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ls -la
+          ls -laR
+          cp dist/ConnectDL.exe ConnectDL.exe
+          cat selftest.txt
           zip -9 ConnectDL.zip ConnectDL.exe
           ls -la ConnectDL.exe ConnectDL.zip
           gh release upload v0.1.0 ConnectDL.exe ConnectDL.zip --clobber --repo ${{ github.repository }}
