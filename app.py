@@ -5000,11 +5000,19 @@ def main(argv=None):
             except SystemExit as _e:
                 if int(_e.code or 0) != 0:
                     raise RuntimeError("recorder --help exit %s" % _e.code)
-            open("selftest.txt", "w").write("OK\n")
+            for _d in (os.getcwd(), os.path.dirname(os.path.abspath(sys.executable))):
+                try:
+                    open(os.path.join(_d, "selftest.txt"), "w").write("OK\n")
+                except Exception:
+                    pass
             return 0
         except BaseException as _e:  # noqa: BLE001
             try:
-                open("selftest.txt", "w").write("FAIL %r\n" % (_e,))
+                for _d in (os.getcwd(), os.path.dirname(os.path.abspath(sys.executable))):
+                    try:
+                        open(os.path.join(_d, "selftest.txt"), "w").write("FAIL %r\n" % (_e,))
+                    except Exception:
+                        pass
             except Exception:
                 pass
             return 1
