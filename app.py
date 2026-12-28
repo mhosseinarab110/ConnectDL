@@ -5079,6 +5079,33 @@ def main(argv=None):
                 if int(_e.code or 0) != 0:
                     raise RuntimeError("recorder --help exit %s" % _e.code)
             _checks = []
+            # bundled CA must verify real TLS (frozen Windows had
+            # CERTIFICATE_VERIFY_FAILED: no local issuer store)
+            import ssl as _ssl, socket as _socket
+            try:
+                import certifi as _certifi
+                _cafile = _certifi.where()
+            except Exception as _ce:
+                raise RuntimeError("certifi missing in bundle: %r" % (_ce,))
+            if not _cafile or not os.path.isfile(_cafile):
+                raise RuntimeError("certifi CA bundle not found: %r" % (_cafile,))
+            _ctx = _ssl.create_default_context(cafile=_cafile)
+            _tls_ok = False
+            for _host in ("vc11.sbu.ac.ir", "example.com"):
+                try:
+                    with _socket.create_connection((_host, 443), timeout=20) as _raw:
+                        with _ctx.wrap_socket(_raw, server_hostname=_host) as _tls:
+                            if not _tls.getpeercert():
+                                raise RuntimeError("TLS peer cert empty")
+                    _tls_ok = True
+                    break
+                except _ssl.SSLCertVerificationError:
+                    raise  # bundled CA broken: fail build
+                except OSError:
+                    continue  # host unreachable from CI: try next
+            if not _tls_ok:
+                raise RuntimeError("TLS handshake failed for all hosts")
+            _checks.append("tls-ca-ok")
             # bundled tools must be discoverable inside frozen exe
             if getattr(sys, "frozen", False):
                 for _tool in ("ffmpeg", "ffprobe"):
