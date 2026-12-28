@@ -4991,9 +4991,10 @@ def main(argv=None):
         try:
             import wave  # noqa: F401  (the module missing in v0.1.0)
             import runpy
-            for _name in ("stdout", "stderr"):
-                if getattr(sys, _name, None) is None:
-                    setattr(sys, _name, open(os.devnull, "w"))
+            _sink = open(os.path.join(os.getcwd(), "selftest-help.txt"),
+                         "w", encoding="utf-8", errors="replace")
+            sys.stdout = _sink
+            sys.stderr = _sink
             sys.argv = [RECORDER_PATH, "--help"]
             try:
                 runpy.run_path(RECORDER_PATH, run_name="__main__")
