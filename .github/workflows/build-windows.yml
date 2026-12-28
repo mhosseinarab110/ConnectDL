@@ -51,12 +51,13 @@ jobs:
           Get-Item dist\ConnectDL.exe | Select-Object Name,@{n='MB';e={[math]::Round($_.Length/1MB)}}
 
       - name: Smoke test exe recorder imports
+        timeout-minutes: 5
         shell: pwsh
         run: |
-          $p = Start-Process dist\ConnectDL.exe -ArgumentList '--recorder','--help' -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke-help.txt -RedirectStandardError smoke-help-err.txt
-          Get-Content smoke-help.txt -ErrorAction SilentlyContinue | Select-Object -First 5
+          $p = Start-Process dist\ConnectDL.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke-help.txt -RedirectStandardError smoke-help-err.txt
+          Get-Content selftest.txt -ErrorAction SilentlyContinue | Select-Object -First 5
           Get-Content smoke-help-err.txt -ErrorAction SilentlyContinue | Select-Object -First 20
-          if ($p.ExitCode -ne 0) { throw "ConnectDL.exe --recorder --help failed exit=$($p.ExitCode) (missing bundled module?)" }
+          if ($p.ExitCode -ne 0) { throw "ConnectDL.exe --selftest failed exit=$($p.ExitCode) (missing bundled module?)" }
       - uses: actions/upload-artifact@v4
         with:
           name: ConnectDL-exe
