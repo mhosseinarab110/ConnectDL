@@ -3453,40 +3453,35 @@ def request_fresh_link(reason, message_fa, *, current_recording_id,
         return "accepted", _line
 
 
+_STDIN_QUEUE = None
+
+def _stdin_lines():
+    global _STDIN_QUEUE
+    if _STDIN_QUEUE is None:
+        _STDIN_QUEUE = queue.Queue()
+        def _reader():
+            try:
+                for _line in sys.stdin:
+                    _STDIN_QUEUE.put(_line)
+            except Exception:
+                pass
+            _STDIN_QUEUE.put(None)
+        threading.Thread(target=_reader, daemon=True).start()
+    return _STDIN_QUEUE
+
 def read_stdin_line(stop_fn=None, poll_seconds=0.25):
-    """یک خط از stdin می‌خواند؛ وسط انتظار، توقف (SIGINT) را هم
-    می‌بیند (select با timeout، چون readline بعد از سیگنال از سر
-    گرفته می‌شود). None یعنی EOF/توقف."""
-    try:
-        _fd = sys.stdin.fileno()
-    except Exception:
-        try:
-            return sys.stdin.readline()
-        except Exception:
-            return None
-    _buf = b""
+    """یک خط از stdin می‌خواند؛ وسط انتظار، توقف را هم می‌بیند.
+    خواندن در نخ جدا + صف است، چون select روی لولهٔ stdin در
+    ویندوز کار نمی‌کند و readline مسدود می‌ماند و توقف دیده
+    نمی‌شد. None یعنی EOF/توقف."""
+    _q = _stdin_lines()
     while True:
         if stop_fn is not None and stop_fn():
             return None
         try:
-            _r, _, _ = select.select([_fd], [], [], poll_seconds)
-        except Exception:
-            try:
-                return sys.stdin.readline()
-            except Exception:
-                return None
-        if not _r:
+            return _q.get(timeout=poll_seconds)
+        except queue.Empty:
             continue
-        try:
-            _chunk = os.read(_fd, 4096)
-        except Exception:
-            return None
-        if not _chunk:
-            return _buf.decode("utf-8", "replace") if _buf else None
-        _buf += _chunk
-        if b"\n" in _buf:
-            return _buf.split(b"\n", 1)[0].decode("utf-8", "replace")
-
 
 def _merge_intervals(intervals, start=None, end=None):
     _ivs = []
@@ -12872,6 +12867,22 @@ def main():
 
     old_handler = signal.signal(signal.SIGINT, _sigint)
     old_term_handler = signal.signal(signal.SIGTERM, _sigint)
+    # Graceful stop file (GUI Stop button): Windows cannot deliver
+    # SIGINT to a child process, so app.py creates this file and we
+    # poll it; same effect as SIGINT -> build partial MP4, exit 130.
+    _stop_file = os.environ.get("CONNECTDL_STOP_FILE") or ""
+    if _stop_file:
+        def _stop_file_watcher():
+            while not stop["flag"]:
+                if os.path.isfile(_stop_file):
+                    stop["flag"] = True
+                    stop["signum"] = "stop-file"
+                    log("درخواست توقف رسید — ضبط تمام می‌شود و از "
+                        "دانلودشده‌ها فایل نهایی ساخته می‌شود.")
+                    return
+                time.sleep(0.25)
+        threading.Thread(target=_stop_file_watcher,
+                         daemon=True).start()
     capture_t0 = None
     # فاز اتصال capture با retry ترتیبی (مثل probe اجرای قبلی؛ درس
     # اجرای pqgaq2vjilop: اتصال ساکت 68 ثانیه نشست تا idle Timeout).
