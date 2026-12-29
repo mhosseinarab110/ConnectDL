@@ -11,7 +11,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ConnectDL-exe
-          run-id: 52382908006
+          run-id: 52460535004
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Upload exe to release v0.1.0
         env:
