@@ -64,7 +64,7 @@ jobs:
           $st = Get-Content selftest.txt -Raw -Encoding UTF8
           if ($st -notmatch 'OK') { throw "selftest.txt not OK: $st" }
           if ($st -notmatch ([char]0x0646)) { throw "Persian log line missing under cp1252: $st" }
-          foreach ($need in 'tls-ca-ok','ffmpeg-version-ok','soffice=','invalid-link-persian-ok','gui-window-ok') { if ($st -notmatch [regex]::Escape($need)) { throw "selftest missing $need : $st" } }
+          foreach ($need in 'tls-ca-ok','ffmpeg-version-ok','soffice=','invalid-link-persian-ok','stop-graceful-ok','gui-window-ok') { if ($st -notmatch [regex]::Escape($need)) { throw "selftest missing $need : $st" } }
           if (-not (Test-Path selftest-gui.png)) { throw "GUI screenshot missing" }
           Write-Host "cp1252 Persian log OK: $st"
       - uses: actions/upload-artifact@v4
