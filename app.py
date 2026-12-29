@@ -110,11 +110,45 @@ def recorder_command(link, stem, segments):
     if getattr(sys, "frozen", False):
         return [sys.executable, "--recorder"] + args
     return [sys.executable, "-u", RECORDER_PATH] + args
-def _recorder_env():
+def _recorder_env(stop_file=None):
     """Recorder child always speaks UTF-8, whatever the Windows
     locale/codepage (cp1252 crashed Persian log lines)."""
-    return {**os.environ, "PYTHONUNBUFFERED": "1",
-            "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    env = {**os.environ, "PYTHONUNBUFFERED": "1",
+           "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    if stop_file:
+        env["CONNECTDL_STOP_FILE"] = stop_file
+    return env
+
+def make_stop_file():
+    """Unique stop-file path for one recorder run (not created yet:
+    its creation IS the stop request). Cross-platform graceful
+    stop: Windows Python cannot send SIGINT to a child
+    (send_signal(SIGINT) is unsupported/swallowed there), so the
+    GUI touches this file and the recorder polls it, then builds
+    the partial MP4 exactly as on SIGINT. SIGINT stays as a
+    Linux fallback."""
+    fd, path = tempfile.mkstemp(prefix="connectdl-stop-",
+                                suffix=".flag")
+    os.close(fd)
+    os.unlink(path)
+    return path
+
+def request_stop_file(path):
+    if not path:
+        return False
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("stop\n")
+        return True
+    except Exception:
+        return False
+
+def _remove_stop_file(path):
+    try:
+        if path:
+            os.unlink(path)
+    except Exception:
+        pass
 
 DEFAULT_STEM = "lecture1"
 DEFAULT_SEGMENTS = 10
@@ -3483,11 +3517,12 @@ def run_recorder(link, stem, segments=DEFAULT_SEGMENTS):
         _seg = DEFAULT_SEGMENTS
     _seg = max(1, min(10, _seg))
     cmd = recorder_command(link, stem, _seg)
+    _stop_file = make_stop_file()
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", bufsize=1,
-        env=_recorder_env())
+        env=_recorder_env(_stop_file))
     _last_progress = [None]
     _stats_state = {}
 
@@ -3557,6 +3592,7 @@ def run_recorder(link, stem, segments=DEFAULT_SEGMENTS):
         print("\nتوقف با Ctrl+C — recorder دارد از دانلودشده‌ها "
               "فایل نهایی می‌سازد؛ صبر کن (Ctrl+C دوم = خاتمه "
               "اجباری).")
+        request_stop_file(_stop_file)
         try:
             proc.send_signal(signal.SIGINT)
         except Exception:
@@ -3583,7 +3619,9 @@ def run_recorder(link, stem, segments=DEFAULT_SEGMENTS):
                 proc.kill()
             except Exception:
                 pass
+        _remove_stop_file(_stop_file)
         return 130
+    _remove_stop_file(_stop_file)
     return proc.returncode
 
 
@@ -3767,15 +3805,17 @@ if PYQT6_AVAILABLE:
                 _seg = DEFAULT_SEGMENTS
             self.segments = max(1, min(10, _seg))
             self.proc = None
+            self.stop_file = None
 
         def run(self):
             cmd = recorder_command(self.link, self.stem, self.segments)
+            self.stop_file = make_stop_file()
             try:
                 self.proc = self.popen_factory(
                     cmd, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
-                    env=_recorder_env())
+                    env=_recorder_env(self.stop_file))
             except Exception as e:
                 self.line_received.emit(
                     f"خطا در اجرای recorder: {e}")
@@ -3810,6 +3850,7 @@ if PYQT6_AVAILABLE:
                 self.line_received.emit(
                     f"خطا در خواندن خروجی recorder: {e}")
                 code = 1
+            _remove_stop_file(self.stop_file)
             self.finished_with_code.emit(
                 code if code is not None else 1)
 
@@ -3825,8 +3866,11 @@ if PYQT6_AVAILABLE:
                     pass
 
         def request_stop(self):
-            """SIGINT به recorder می‌فرستد تا ضبط را با بازسازی MP4
-            جزئی تمام کند (recorder روی SIGINT کد 130 برمی‌گرداند)."""
+            """توقف ملایم: فایل توقف ساخته می‌شود تا recorder ضبط را
+            با بازسازی MP4 جزئی تمام کند (کد 130). SIGINT در ویندوز
+            به فرایند فرزند نمی‌رسد، پس روش اصلی فایل توقف است و
+            SIGINT فقط پشتیبان لینوکس است."""
+            request_stop_file(getattr(self, "stop_file", None))
             if self.proc is not None:
                 try:
                     self.proc.send_signal(signal.SIGINT)
@@ -5139,6 +5183,51 @@ def main(argv=None):
             if _bad.returncode != 2 or "Traceback" in _out or "\u062e\u0637\u0627" not in _out:
                 raise RuntimeError("invalid-link path bad rc=%s out=%r" % (_bad.returncode, _out[:400]))
             _checks.append("invalid-link-persian-ok")
+            # graceful Stop: spawn stub child, trigger the same
+            # stop-file mechanism the GUI Stop button uses, assert
+            # it exits 130 with the graceful marker (Windows
+            # SIGINT-to-child does not work; this proves the fix)
+            _sf = make_stop_file()
+            _marker = os.path.join(os.getcwd(), "selftest-stop.txt")
+            _ready = os.path.join(os.getcwd(), "selftest-stop-ready.txt")
+            for _p in (_marker, _ready):
+                _remove_stop_file(_p)
+            _env = _recorder_env(_sf)
+            _env["CONNECTDL_STOP_MARKER"] = _marker
+            _env["CONNECTDL_STOP_READY"] = _ready
+            _stub_cmd = ([sys.executable, "--stop-stub"]
+                         if getattr(sys, "frozen", False) else
+                         [sys.executable, "-u",
+                          os.path.abspath(__file__), "--stop-stub"])
+            _stub = subprocess.Popen(_stub_cmd, env=_env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _deadline = time.time() + 90
+            while time.time() < _deadline and not os.path.isfile(_ready):
+                if _stub.poll() is not None:
+                    break
+                time.sleep(0.25)
+            if not os.path.isfile(_ready):
+                _stub.kill()
+                raise RuntimeError("stop stub never became ready")
+            if not request_stop_file(_sf):
+                _stub.kill()
+                raise RuntimeError("could not create stop file")
+            try:
+                _rc = _stub.wait(timeout=30)
+            except Exception:
+                _stub.kill()
+                raise RuntimeError("stop stub ignored stop file")
+            _m = ""
+            try:
+                with open(_marker, encoding="utf-8") as _f:
+                    _m = _f.read()
+            except Exception:
+                pass
+            _remove_stop_file(_sf)
+            if _rc != 130 or "graceful-stop-ok" not in _m:
+                raise RuntimeError(
+                    "graceful stop failed rc=%s marker=%r" % (_rc, _m))
+            _checks.append("stop-graceful-ok")
             # GUI construct + screenshot (offscreen in CI)
             if PYQT6_AVAILABLE:
                 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -5170,6 +5259,27 @@ def main(argv=None):
             except Exception:
                 pass
             return 1
+    if argv and argv[0] == "--stop-stub":
+        # CI stub: waits for the stop file exactly like the
+        # recorder watcher, then exits 130 with a marker.
+        _ready = os.environ.get("CONNECTDL_STOP_READY")
+        if _ready:
+            try:
+                with open(_ready, "w", encoding="utf-8") as _f:
+                    _f.write("ready\n")
+            except Exception:
+                pass
+        _sf = os.environ.get("CONNECTDL_STOP_FILE") or ""
+        _deadline = time.time() + 180
+        while time.time() < _deadline:
+            if _sf and os.path.isfile(_sf):
+                _marker = os.environ.get("CONNECTDL_STOP_MARKER")
+                if _marker:
+                    with open(_marker, "w", encoding="utf-8") as _f:
+                        _f.write("graceful-stop-ok\n")
+                return 130
+            time.sleep(0.2)
+        return 1
     if argv and argv[0] == "--recorder":
         # Frozen windowed exe has no console: stdout/stderr may be
         # None and any print (e.g. argparse --help) would crash.
