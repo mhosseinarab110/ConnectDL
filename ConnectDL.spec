@@ -1,8 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 # ConnectDL 0.1.0 — single-file Windows exe (PyInstaller onefile).
-# vendor/ is prepared by the GitHub workflow: ffmpeg.exe, ffprobe.exe
-# and libreoffice/ (stripped subset). Everything is embedded; the
-# target Windows needs nothing installed.
+# vendor/ is prepared by the GitHub workflow: ffmpeg.exe, ffprobe.exe.
+# LibreOffice is NOT bundled (size/startup): CI publishes the stripped
+# subset as ConnectDL-LibreOffice.zip in the release and embeds
+# lo-bundle.json (pinned version+SHA256+size); the app downloads it
+# once on first PPTX need into %LOCALAPPDATA%\ConnectDL.
 import os
 
 datas = [("ac-recorder.py", "."), ("icon.png", ".")]
@@ -15,9 +17,8 @@ for name in ("ffmpeg.exe", "ffprobe.exe"):
     p = os.path.join("vendor", name)
     if os.path.isfile(p):
         datas.append((p, "tools"))
-lo = os.path.join("vendor", "libreoffice")
-if os.path.isdir(lo):
-    datas.append((lo, "libreoffice"))
+if os.path.isfile("lo-bundle.json"):
+    datas.append(("lo-bundle.json", "."))
 
 a = Analysis(
     ["app.py"],
