@@ -1,8 +1,14 @@
 # ConnectDL Windows build (0.1.0)
 
-Single self-contained `ConnectDL.exe` for an empty Windows: Python,
-PyQt6, ffmpeg, ffprobe, PyMuPDF (PDF rendering — replaces poppler),
-and a stripped LibreOffice subset for PPTX→PDF. Nothing to install.
+Single `ConnectDL.exe` for an empty Windows: Python, PyQt6, ffmpeg,
+ffprobe, PyMuPDF (PDF rendering — replaces poppler). Nothing to
+install. LibreOffice is NOT bundled (it dominated size/startup):
+CI strips it, publishes `ConnectDL-LibreOffice.zip` as a separate
+release asset, and embeds `lo-bundle.json` (pinned version, SHA256,
+size) into the exe. On first PPTX need the app asks, downloads the
+zip once, verifies the hash, extracts to
+`%LOCALAPPDATA%\ConnectDL\libreoffice` (no install, no admin), and
+reuses it across app versions while version/hash match.
 
 ## Minimal LibreOffice subset — findings
 
@@ -26,20 +32,18 @@ the CI workflow converts a real sample PPTX with the stripped tree
 and fails the build if no PDF comes out. That smoke test is the
 proof; until a green CI run exists, the stripped subset is unproven.
 
-## Size estimate
+## Size
 
-LibreOffice install ≈1.4–1.7 GB; after stripping ≈0.9–1.2 GB raw,
-compressing into the onefile exe. Plus PyQt6 (~80 MB), ffmpeg
-essentials (~80 MB), Python+PyMuPDF (~60 MB). Realistic
-`ConnectDL.exe`: roughly 450–750 MB. Onefile extraction on each
-launch will be slow (tens of seconds) — inherent to bundling
-LibreOffice in one file. If that hurts, alternatives later: onedir
-zip, or replace LibreOffice with an internal PPTX renderer.
+Without LibreOffice the exe is PyQt6 + ffmpeg essentials +
+Python/PyMuPDF only; CI fails the build if it exceeds 300 MB.
+The stripped LibreOffice zip is a separate release asset,
+downloaded once on first PPTX class.
 
 ## How to build
 
 1. Put this folder in a GitHub repo (files at repo root).
 2. Actions tab → "Build ConnectDL.exe (Windows)" → Run workflow.
-3. Download the `ConnectDL-exe` artifact; that single exe is the app.
+3. The workflow publishes `ConnectDL.exe` and
+   `ConnectDL-LibreOffice.zip` to release v0.1.0 (workflow_dispatch).
 
 The exe cannot be built on Linux; no local build was done here.
