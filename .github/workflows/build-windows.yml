@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -41,36 +43,74 @@ jobs:
           Get-ChildItem smoke-out | Select-Object Name,Length
           if (-not (Test-Path smoke-out\smoke.pdf)) { throw "stripped LibreOffice failed PPTX->PDF" }
           Get-Item smoke-out\smoke.pdf | Select-Object Name,Length
+      - name: Package LibreOffice on-demand zip + pinned manifest
+        shell: pwsh
+        run: |
+          # LO is NOT bundled in the exe anymore: stripped subset is
+          # a separate release asset, downloaded once on first PPTX
+          # need into %LOCALAPPDATA%\ConnectDL. Manifest with pinned
+          # version+SHA256+size is embedded into the exe below.
+          Compress-Archive -Path vendor\libreoffice\* -DestinationPath ConnectDL-LibreOffice.zip -CompressionLevel Optimal
+          $zip = Get-Item ConnectDL-LibreOffice.zip
+          $sha = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+          $ver = (& "C:\Program Files\LibreOffice\program\soffice.com" --version 2>$null | Select-Object -First 1)
+          if (-not $ver) { $ver = "unknown" }
+          $ver = ($ver -replace '^LibreOffice\s+','').Trim()
+          $manifest = [ordered]@{
+            asset = "ConnectDL-LibreOffice.zip"
+            version = $ver
+            sha256 = $sha
+            size = $zip.Length
+            url = "https://github.com/mhosseinarab110/ConnectDL/releases/download/v0.1.0/ConnectDL-LibreOffice.zip"
+          }
+          $manifest | ConvertTo-Json | Set-Content lo-bundle.json -Encoding utf8
+          Get-Content lo-bundle.json
+          Write-Host "LO zip MB=$([math]::Round($zip.Length/1MB)) sha256=$sha version=$ver"
       - name: Make icon.ico
         shell: pwsh
         run: python -c "from PIL import Image; Image.open('icon.png').save('icon.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
-      - name: Build ConnectDL.exe (onefile)
+      - name: Build ConnectDL.exe (onefile, no LibreOffice inside)
         shell: pwsh
         run: |
           pyinstaller --noconfirm ConnectDL.spec
-          Get-Item dist\ConnectDL.exe | Select-Object Name,@{n='MB';e={[math]::Round($_.Length/1MB)}}
-
-      - name: Smoke test exe recorder imports (cp1252 locale)
-        timeout-minutes: 5
+          $exe = Get-Item dist\ConnectDL.exe
+          $exe | Select-Object Name,Length,@{n='MB';e={[math]::Round($_.Length/1MB)}}
+          if ($exe.Length -gt 300MB) { throw "exe still too big ($($exe.Length) bytes): LibreOffice must not be bundled" }
+          Write-Host "exe bytes=$($exe.Length)"
+      - name: Smoke test exe (cp1252, on-demand LO download+convert)
+        timeout-minutes: 10
         shell: pwsh
         env:
           PYTHONIOENCODING: cp1252
           QT_QPA_PLATFORM: offscreen
         run: |
+          $env:CONNECTDL_LO_TEST_ZIP = "$PWD\ConnectDL-LibreOffice.zip"
+          $env:CONNECTDL_LO_TEST_PPTX = "$PWD\smoke.pptx"
+          $env:CONNECTDL_LO_HOME = "$PWD\lo-cache-test"
           $p = Start-Process dist\ConnectDL.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke-help.txt -RedirectStandardError smoke-help-err.txt
           Start-Sleep -Seconds 3; Write-Host "cwd=$PWD"; Get-ChildItem -Recurse -Filter 'selftest*.txt' | Select-Object FullName,Length; Get-ChildItem -Recurse -Filter selftest.txt -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.FullName; Get-Content $_.FullName }; Get-Content smoke-help.txt -ErrorAction SilentlyContinue | Select-Object -First 5
           Get-Content smoke-help-err.txt -ErrorAction SilentlyContinue | Select-Object -First 20
-          if ($p.ExitCode -ne 0) { throw "ConnectDL.exe --selftest failed exit=$($p.ExitCode) (missing bundled module?)" }
+          if ($p.ExitCode -ne 0) { throw "ConnectDL.exe --selftest failed exit=$($p.ExitCode)" }
           $st = Get-Content selftest.txt -Raw -Encoding UTF8
           if ($st -notmatch 'OK') { throw "selftest.txt not OK: $st" }
           if ($st -notmatch ([char]0x0646)) { throw "Persian log line missing under cp1252: $st" }
-          foreach ($need in 'tls-ca-ok','ffmpeg-version-ok','soffice=','invalid-link-persian-ok','stop-graceful-ok','gui-window-ok') { if ($st -notmatch [regex]::Escape($need)) { throw "selftest missing $need : $st" } }
+          foreach ($need in 'tls-ca-ok','ffmpeg-version-ok','lo-not-bundled-ok','lo-manifest-ok','lo-ondemand-ok','lo-convert-ok','invalid-link-persian-ok','stop-graceful-ok','gui-window-ok') { if ($st -notmatch [regex]::Escape($need)) { throw "selftest missing $need : $st" } }
           if (-not (Test-Path selftest-gui.png)) { throw "GUI screenshot missing" }
-          Write-Host "cp1252 Persian log OK: $st"
+          Write-Host "selftest OK: $st"
       - uses: actions/upload-artifact@v4
         with:
           name: ConnectDL-exe
           path: |
             dist/ConnectDL.exe
+            ConnectDL-LibreOffice.zip
+            lo-bundle.json
             selftest-gui.png
             selftest.txt
+      - name: Publish release v0.1.0 assets (exe + LibreOffice zip)
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload v0.1.0 dist/ConnectDL.exe ConnectDL-LibreOffice.zip --clobber --repo $env:GITHUB_REPOSITORY
+          gh release view v0.1.0 --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[] | "\(.name) \(.size)"'
