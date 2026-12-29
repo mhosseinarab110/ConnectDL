@@ -123,12 +123,193 @@ def bundled_tool_path(name):
             if os.path.isfile(cand): return cand
     return None
 
+
+# --- LibreOffice on-demand (Windows) ---
+# LO is NOT inside the exe anymore (it dominated size/startup).
+# CI builds the stripped subset as ConnectDL-LibreOffice.zip in the
+# same release and embeds lo-bundle.json (pinned version + SHA256 +
+# size) into the exe. First PPTX class downloads it once into
+# %LOCALAPPDATA%\ConnectDL\libreoffice (hidden AppData), verifies
+# the hash, extracts there; later versions reuse it when the
+# version/hash still match. Linux keeps using system soffice.
+LO_ASSET_NAME = "ConnectDL-LibreOffice.zip"
+LO_DEFAULT_URL = ("https://github.com/mhosseinarab110/ConnectDL/"
+                  "releases/download/v0.1.0/" + LO_ASSET_NAME)
+
+def _no_window_kwargs(runner=None):
+    """CREATE_NO_WINDOW on Windows so ffmpeg/soffice/ffprobe child
+    processes never pop a cmd window during render. Empty elsewhere
+    and for injected test runners."""
+    if os.name == "nt" and (runner is None or runner is subprocess.run
+                            or runner is subprocess.Popen):
+        return {"creationflags": getattr(subprocess,
+                                         "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+def lo_manifest():
+    """Pinned LO bundle manifest embedded by CI (lo-bundle.json);
+    env overrides exist for CI/local mechanism tests."""
+    _raw = os.environ.get("CONNECTDL_LO_MANIFEST")
+    if _raw:
+        try:
+            _d = json.loads(_raw) if _raw.strip().startswith("{") else \
+                json.load(open(_raw, encoding="utf-8"))
+            if isinstance(_d, dict) and _d.get("sha256"):
+                return _d
+        except Exception:
+            pass
+    for _root in [r for r in (globals().get("_MEIPASS"), os.path.dirname(os.path.abspath(__file__))) if r]:
+        try:
+            with open(os.path.join(_root, "lo-bundle.json"),
+                      encoding="utf-8") as _f:
+                _d = json.load(_f)
+            if isinstance(_d, dict) and _d.get("sha256"):
+                return _d
+        except Exception:
+            continue
+    return None
+
+def lo_cache_root():
+    _env = os.environ.get("CONNECTDL_LO_HOME")
+    if _env:
+        return _env
+    if os.name == "nt":
+        _local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        return os.path.join(_local, "ConnectDL", "libreoffice")
+    return os.path.join(os.path.expanduser("~"), ".cache",
+                        "connectdl", "libreoffice")
+
+def _lo_install_dir(manifest):
+    _ver = re.sub(r"[^A-Za-z0-9._-]", "_",
+                  str((manifest or {}).get("version") or "unknown"))
+    _sha = str((manifest or {}).get("sha256") or "")[:12]
+    return os.path.join(lo_cache_root(), "%s-%s" % (_ver, _sha))
+
+def _lo_soffice_in(root):
+    for _rel in (os.path.join("program", "soffice.com"),
+                 os.path.join("program", "soffice.exe"),
+                 os.path.join("libreoffice", "program", "soffice.com"),
+                 os.path.join("libreoffice", "program", "soffice.exe"),
+                 os.path.join("program", "soffice")):
+        _p = os.path.join(root, _rel)
+        if os.path.isfile(_p):
+            return _p
+    return None
+
+def lo_cached_soffice(manifest=None):
+    """Cached LO only when marker version+hash match the pinned
+    manifest (reuse across app versions; re-download if changed)."""
+    _m = manifest or lo_manifest()
+    if not _m:
+        return None
+    _dir = _lo_install_dir(_m)
+    try:
+        with open(os.path.join(_dir, ".connectdl-lo.json"),
+                  encoding="utf-8") as _f:
+            _mark = json.load(_f)
+    except Exception:
+        return None
+    if (_mark.get("sha256") != _m.get("sha256")
+            or str(_mark.get("version")) != str(_m.get("version"))):
+        return None
+    return _lo_soffice_in(_dir)
+
+class LibreOfficeDownloadCancelled(Exception):
+    pass
+
+def download_libreoffice(progress_cb=None, cancel_cb=None,
+                         manifest=None):
+    """Download+verify+extract pinned LO zip into AppData cache.
+    progress_cb(done,total,speed_bps). Returns soffice path.
+    Raises Persian-message Exception on failure/cancel."""
+    _m = manifest or lo_manifest()
+    _cached = lo_cached_soffice(_m)
+    if _cached:
+        return _cached
+    if not _m or not _m.get("sha256"):
+        raise RuntimeError("مشخصات بخش پاورپوینت در برنامه نیست")
+    _url = os.environ.get("CONNECTDL_LO_URL") or _m.get("url") \
+        or LO_DEFAULT_URL
+    _total = int(_m.get("size") or 0)
+    _root = lo_cache_root()
+    os.makedirs(_root, exist_ok=True)
+    _part = os.path.join(_root, LO_ASSET_NAME + ".part")
+    _hash = hashlib.sha256()
+    _done = 0
+    _t0 = time.time()
+    try:
+        _req = urllib.request.Request(
+            _url, headers={"User-Agent": "ConnectDL/0.1.0"})
+        _opener = urllib.request.build_opener(_https_handler())
+        with _opener.open(_req, timeout=60) as _resp, \
+                open(_part, "wb") as _out:
+            if not _total:
+                try:
+                    _total = int(_resp.headers.get("Content-Length") or 0)
+                except Exception:
+                    _total = 0
+            while True:
+                if cancel_cb is not None and cancel_cb():
+                    raise LibreOfficeDownloadCancelled("دانلود لغو شد")
+                _chunk = _resp.read(256 * 1024)
+                if not _chunk:
+                    break
+                _out.write(_chunk)
+                _hash.update(_chunk)
+                _done += len(_chunk)
+                if progress_cb is not None:
+                    _dt = max(0.001, time.time() - _t0)
+                    progress_cb(_done, _total, _done / _dt)
+    except LibreOfficeDownloadCancelled:
+        try: os.unlink(_part)
+        except Exception: pass
+        raise
+    except Exception as _e:
+        try: os.unlink(_part)
+        except Exception: pass
+        raise RuntimeError("دانلود بخش پاورپوینت نشد: %s" % _e)
+    if _hash.hexdigest().lower() != str(_m["sha256"]).lower():
+        try: os.unlink(_part)
+        except Exception: pass
+        raise RuntimeError("فایل دانلودشده سالم نیست (بررسی سلامت رد شد)")
+    _dest = _lo_install_dir(_m)
+    _tmp = _dest + ".tmp-%d" % os.getpid()
+    shutil.rmtree(_tmp, ignore_errors=True)
+    os.makedirs(_tmp, exist_ok=True)
+    try:
+        with zipfile.ZipFile(_part) as _z:
+            for _info in _z.infolist():
+                _name = _info.filename.replace("\\", "/")
+                if _name.startswith("/") or ".." in _name.split("/"):
+                    raise RuntimeError("فایل دانلودشده سالم نیست")
+            _z.extractall(_tmp)
+        if not _lo_soffice_in(_tmp):
+            raise RuntimeError("در فایل دانلودشده LibreOffice پیدا نشد")
+        with open(os.path.join(_tmp, ".connectdl-lo.json"), "w",
+                  encoding="utf-8") as _f:
+            json.dump({"version": _m.get("version"),
+                       "sha256": _m.get("sha256"),
+                       "size": _m.get("size")}, _f)
+        shutil.rmtree(_dest, ignore_errors=True)
+        os.replace(_tmp, _dest)
+    except Exception:
+        shutil.rmtree(_tmp, ignore_errors=True)
+        raise
+    finally:
+        try: os.unlink(_part)
+        except Exception: pass
+    _so = _lo_soffice_in(_dest)
+    if not _so:
+        raise RuntimeError("LibreOffice بعد از بازشدن پیدا نشد")
+    return _so
+
+
 def tool_path(name):
     """اول ابزار همراه، بعد PATH سیستم. در ویندوز soffice.com
     بر soffice.exe ترجیح دارد: نسخهٔ exe لانچر گرافیکی است و
     تبدیل headless ممکن است قبل از ساخته‌شدن خروجی برگردد."""
     if name == "soffice" and os.name == "nt":
-        return (bundled_tool_path("soffice.com")
+        return (lo_cached_soffice() or bundled_tool_path("soffice.com")
                 or shutil.which("soffice.com")
                 or bundled_tool_path(name) or shutil.which(name))
     return bundled_tool_path(name) or shutil.which(name)
@@ -7481,7 +7662,7 @@ def _probe_media_json(path):
              "avg_frame_rate,r_frame_rate,sample_rate,channels",
              "-show_entries", "format=duration",
              "-of", "json", str(path)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, **_no_window_kwargs())
         if r.returncode != 0:
             return None
         return json.loads(r.stdout or "{}")
@@ -7547,7 +7728,7 @@ def _ffmpeg_encoder_names(runner=None):
     _run = runner or subprocess.run
     try:
         _r = _run([_ffmpeg, "-hide_banner", "-encoders"],
-                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, **_no_window_kwargs(_run))
         return parse_ffmpeg_encoders(
             (_r.stdout or "") + "\n" + (_r.stderr or ""))
     except Exception:
@@ -7614,7 +7795,7 @@ def _run_encoder_test(name, device=None, runner=None):
     _run = runner or subprocess.run
     try:
         _r = _run(encoder_test_command(name, device, _ffmpeg),
-                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, **_no_window_kwargs(_run))
         return _r.returncode == 0
     except Exception:
         return False
@@ -7859,13 +8040,13 @@ def _run_ffmpeg(argv, timeout=1800, global_args=None,
     if progress_callback is None and not log_output:
         return subprocess.run(
             [ffmpeg, "-y", "-v", "error"] + _global + _argv,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **_no_window_kwargs())
     _level = "info" if log_output else "error"
     _cmd = ([ffmpeg, "-y", "-hide_banner", "-v", _level, "-nostats",
              "-progress", "pipe:1"] + _global + _argv)
     _log_filter = _FfmpegLogFilter() if log_output else None
     _proc = subprocess.Popen(
-        _cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        _cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_no_window_kwargs())
     _deadline = time.time() + float(timeout)
     _chunks = queue.Queue()
     def _reader():
@@ -9384,7 +9565,7 @@ def pdf_page_count(pdf_path):
         pass
     try:
         _r = subprocess.run([tool_path("pdfinfo") or "pdfinfo", str(pdf_path)],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, **_no_window_kwargs())
         for _line in (_r.stdout or "").splitlines():
             if _line.lower().startswith("pages:"):
                 return int(_line.split(":", 1)[1].strip())
@@ -9450,7 +9631,7 @@ def render_pdf_page_detailed(pdf_path, page_no, out_dir,
         _clean_old()
         try:
             _r = _run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                      timeout=timeout)
+                      timeout=timeout, **_no_window_kwargs(_run))
         except Exception as _e:
             _attempts.append(_render_attempt_record(
                 tool, argv, error=_e, dpi=dpi_used))
@@ -9531,7 +9712,7 @@ def render_pdf_page_detailed(pdf_path, page_no, out_dir,
                          str(pdf_path)]
                 try:
                     _r = _run(_argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=300)
+                              timeout=300, **_no_window_kwargs(_run))
                     _attempts.append(_render_attempt_record(
                         "soffice-pdf-repair", _argv,
                         returncode=_r.returncode,
@@ -9564,6 +9745,65 @@ def render_pdf_page(pdf_path, page_no, out_dir, dpi=PDF_RENDER_DPI):
     return _img
 
 
+
+_LO_ASKED = {"done": False, "ok": False}
+
+def ensure_libreoffice():
+    """Windows: LO not bundled; on first PPTX need ask GUI card
+    (__NEED_LIBREOFFICE__) or CLI prompt, download once to AppData.
+    Linux: system soffice only, unchanged. Returns True if usable."""
+    if tool_path("soffice"):
+        return True
+    if os.name != "nt":
+        return False
+    if _LO_ASKED["done"]:
+        return _LO_ASKED["ok"] and bool(tool_path("soffice"))
+    _LO_ASKED["done"] = True
+    _m = lo_manifest()
+    if not _m:
+        log("بخش پاورپوینت (LibreOffice) در برنامه نیست؛ "
+            "اسلایدهای PPTX بدون آن ساخته نمی‌شوند.")
+        return False
+    if os.environ.get("CONNECTDL_GUI") == "1":
+        print("__NEED_LIBREOFFICE__ " + json.dumps(
+            {"version": _m.get("version"), "size": _m.get("size"),
+             "asset": LO_ASSET_NAME}, ensure_ascii=False), flush=True)
+        _line = (read_stdin_line() or "").strip().upper()
+        _LO_ASKED["ok"] = _line == "LO_READY" and bool(tool_path("soffice"))
+        if not _LO_ASKED["ok"]:
+            log("بدون بخش پاورپوینت ادامه می‌دهم؛ اسلایدهای PPTX "
+                "در فایل نهایی نمی‌آیند.")
+        return _LO_ASKED["ok"]
+    # CLI recorder: clear Persian prompt, then download here.
+    try:
+        _mb = (int(_m.get("size") or 0)) / (1024 * 1024)
+        _ans = input(
+            "برای اسلایدهای پاورپوینت باید بخش LibreOffice "
+            "(حدود %.0f مگابایت، فقط همین یک بار) دانلود شود. "
+            "دانلود کنم؟ [y/N] " % _mb)
+    except (EOFError, KeyboardInterrupt):
+        _ans = ""
+    if (_ans or "").strip().lower() not in ("y", "yes", "بله"):
+        log("بدون بخش پاورپوینت ادامه می‌دهم؛ اسلایدهای PPTX "
+            "در فایل نهایی نمی‌آیند.")
+        return False
+    try:
+        _last = [0]
+        def _prog(done, total, speed):
+            if done - _last[0] >= 5 * 1024 * 1024 or done == total:
+                _last[0] = done
+                log("دانلود بخش پاورپوینت: %.0f از %.0f مگابایت "
+                    "(%.1f مگابایت بر ثانیه)" % (
+                        done / 1048576, (total or done) / 1048576,
+                        speed / 1048576))
+        download_libreoffice(progress_cb=_prog)
+        _LO_ASKED["ok"] = bool(tool_path("soffice"))
+        return _LO_ASKED["ok"]
+    except Exception as _e:
+        log("دانلود بخش پاورپوینت نشد: %s — بدون اسلاید PPTX "
+            "ادامه می‌دهم." % _e)
+        return False
+
 def convert_pptx_to_pdf_detailed(pptx_path, out_dir, timeout=240,
                                  runner=None, which=None):
     """تبدیل PPTX به PDF با LibreOffice و علت صریح شکست.
@@ -9573,11 +9813,14 @@ def convert_pptx_to_pdf_detailed(pptx_path, out_dir, timeout=240,
     _which = which or tool_path
     _attempts = []
     if not _which("soffice"):
+        ensure_libreoffice()
+    if not _which("soffice"):
         _attempts.append(_render_attempt_record(
             "soffice", ["soffice"], error="not_installed"))
-        return None, ("LibreOffice (soffice) نصب نیست؛ اسلاید PPTX "
-                      "بدون آن به PDF تبدیل نمی‌شود "
-                      "(Arch: sudo pacman -S libreoffice)"), _attempts
+        return None, ("LibreOffice در دسترس نیست؛ اسلاید PPTX "
+                      "بدون آن به PDF تبدیل نمی‌شود"
+                      + ("" if os.name == "nt" else
+                         " (Arch: sudo pacman -S libreoffice)")), _attempts
     try:
         os.makedirs(str(out_dir), exist_ok=True)
     except Exception as _e:
@@ -9596,7 +9839,7 @@ def convert_pptx_to_pdf_detailed(pptx_path, out_dir, timeout=240,
                  str(pptx_path)]
         try:
             _r = _run(_argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                      timeout=timeout)
+                      timeout=timeout, **_no_window_kwargs(_run))
             _ok = _r.returncode == 0 and os.path.exists(_pdf)
             _attempts.append(_render_attempt_record(
                 "soffice", _argv, returncode=_r.returncode,
@@ -10476,7 +10719,7 @@ def _anchored_audio_wav(flv_path, frames_meta, out_wav, sample_rate):
              str(flv_path), "-vn", "-ac", "1", "-ar", str(sr),
              "-f", "s16le", "-"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=1800)
+            timeout=1800, **_no_window_kwargs())
     except Exception:
         return None
     if r.returncode != 0 or not r.stdout:
