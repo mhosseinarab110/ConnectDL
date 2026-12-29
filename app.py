@@ -29,6 +29,7 @@ LibreOffice (تبدیل PPTX) و PyQt6 (فقط رابط گرافیکی). نصب 
 
 import base64
 import datetime
+import hashlib
 import inspect
 import json
 import os
@@ -40,6 +41,8 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import urllib.request
+import zipfile
 import zlib
 
 try:
@@ -99,7 +102,203 @@ def bundled_tool_path(name):
                 return cand
     return None
 
+
+def _lo_ssl_context():
+    import ssl as _ssl
+    try:
+        import certifi as _certifi
+        _ca = _certifi.where()
+        if _ca and os.path.isfile(_ca):
+            return _ssl.create_default_context(cafile=_ca)
+    except Exception:
+        pass
+    return _ssl.create_default_context()
+
+# --- LibreOffice on-demand (Windows) ---
+# LO is NOT inside the exe anymore (it dominated size/startup).
+# CI builds the stripped subset as ConnectDL-LibreOffice.zip in the
+# same release and embeds lo-bundle.json (pinned version + SHA256 +
+# size) into the exe. First PPTX class downloads it once into
+# %LOCALAPPDATA%\ConnectDL\libreoffice (hidden AppData), verifies
+# the hash, extracts there; later versions reuse it when the
+# version/hash still match. Linux keeps using system soffice.
+LO_ASSET_NAME = "ConnectDL-LibreOffice.zip"
+LO_DEFAULT_URL = ("https://github.com/mhosseinarab110/ConnectDL/"
+                  "releases/download/v0.1.0/" + LO_ASSET_NAME)
+
+def _no_window_kwargs(runner=None):
+    """CREATE_NO_WINDOW on Windows so ffmpeg/soffice/ffprobe child
+    processes never pop a cmd window during render. Empty elsewhere
+    and for injected test runners."""
+    if os.name == "nt" and (runner is None or runner is subprocess.run
+                            or runner is subprocess.Popen):
+        return {"creationflags": getattr(subprocess,
+                                         "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+def lo_manifest():
+    """Pinned LO bundle manifest embedded by CI (lo-bundle.json);
+    env overrides exist for CI/local mechanism tests."""
+    _raw = os.environ.get("CONNECTDL_LO_MANIFEST")
+    if _raw:
+        try:
+            _d = json.loads(_raw) if _raw.strip().startswith("{") else \
+                json.load(open(_raw, encoding="utf-8"))
+            if isinstance(_d, dict) and _d.get("sha256"):
+                return _d
+        except Exception:
+            pass
+    for _root in [r for r in (globals().get("_MEIPASS"), APP_DIR) if r]:
+        try:
+            with open(os.path.join(_root, "lo-bundle.json"),
+                      encoding="utf-8") as _f:
+                _d = json.load(_f)
+            if isinstance(_d, dict) and _d.get("sha256"):
+                return _d
+        except Exception:
+            continue
+    return None
+
+def lo_cache_root():
+    _env = os.environ.get("CONNECTDL_LO_HOME")
+    if _env:
+        return _env
+    if os.name == "nt":
+        _local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        return os.path.join(_local, "ConnectDL", "libreoffice")
+    return os.path.join(os.path.expanduser("~"), ".cache",
+                        "connectdl", "libreoffice")
+
+def _lo_install_dir(manifest):
+    _ver = re.sub(r"[^A-Za-z0-9._-]", "_",
+                  str((manifest or {}).get("version") or "unknown"))
+    _sha = str((manifest or {}).get("sha256") or "")[:12]
+    return os.path.join(lo_cache_root(), "%s-%s" % (_ver, _sha))
+
+def _lo_soffice_in(root):
+    for _rel in (os.path.join("program", "soffice.com"),
+                 os.path.join("program", "soffice.exe"),
+                 os.path.join("libreoffice", "program", "soffice.com"),
+                 os.path.join("libreoffice", "program", "soffice.exe"),
+                 os.path.join("program", "soffice")):
+        _p = os.path.join(root, _rel)
+        if os.path.isfile(_p):
+            return _p
+    return None
+
+def lo_cached_soffice(manifest=None):
+    """Cached LO only when marker version+hash match the pinned
+    manifest (reuse across app versions; re-download if changed)."""
+    _m = manifest or lo_manifest()
+    if not _m:
+        return None
+    _dir = _lo_install_dir(_m)
+    try:
+        with open(os.path.join(_dir, ".connectdl-lo.json"),
+                  encoding="utf-8") as _f:
+            _mark = json.load(_f)
+    except Exception:
+        return None
+    if (_mark.get("sha256") != _m.get("sha256")
+            or str(_mark.get("version")) != str(_m.get("version"))):
+        return None
+    return _lo_soffice_in(_dir)
+
+class LibreOfficeDownloadCancelled(Exception):
+    pass
+
+def download_libreoffice(progress_cb=None, cancel_cb=None,
+                         manifest=None):
+    """Download+verify+extract pinned LO zip into AppData cache.
+    progress_cb(done,total,speed_bps). Returns soffice path.
+    Raises Persian-message Exception on failure/cancel."""
+    _m = manifest or lo_manifest()
+    _cached = lo_cached_soffice(_m)
+    if _cached:
+        return _cached
+    if not _m or not _m.get("sha256"):
+        raise RuntimeError("مشخصات بخش پاورپوینت در برنامه نیست")
+    _url = os.environ.get("CONNECTDL_LO_URL") or _m.get("url") \
+        or LO_DEFAULT_URL
+    _total = int(_m.get("size") or 0)
+    _root = lo_cache_root()
+    os.makedirs(_root, exist_ok=True)
+    _part = os.path.join(_root, LO_ASSET_NAME + ".part")
+    _hash = hashlib.sha256()
+    _done = 0
+    _t0 = time.time()
+    try:
+        _req = urllib.request.Request(
+            _url, headers={"User-Agent": "ConnectDL/0.1.0"})
+        _opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_lo_ssl_context()))
+        with _opener.open(_req, timeout=60) as _resp, \
+                open(_part, "wb") as _out:
+            if not _total:
+                try:
+                    _total = int(_resp.headers.get("Content-Length") or 0)
+                except Exception:
+                    _total = 0
+            while True:
+                if cancel_cb is not None and cancel_cb():
+                    raise LibreOfficeDownloadCancelled("دانلود لغو شد")
+                _chunk = _resp.read(256 * 1024)
+                if not _chunk:
+                    break
+                _out.write(_chunk)
+                _hash.update(_chunk)
+                _done += len(_chunk)
+                if progress_cb is not None:
+                    _dt = max(0.001, time.time() - _t0)
+                    progress_cb(_done, _total, _done / _dt)
+    except LibreOfficeDownloadCancelled:
+        try: os.unlink(_part)
+        except Exception: pass
+        raise
+    except Exception as _e:
+        try: os.unlink(_part)
+        except Exception: pass
+        raise RuntimeError("دانلود بخش پاورپوینت نشد: %s" % _e)
+    if _hash.hexdigest().lower() != str(_m["sha256"]).lower():
+        try: os.unlink(_part)
+        except Exception: pass
+        raise RuntimeError("فایل دانلودشده سالم نیست (بررسی سلامت رد شد)")
+    _dest = _lo_install_dir(_m)
+    _tmp = _dest + ".tmp-%d" % os.getpid()
+    shutil.rmtree(_tmp, ignore_errors=True)
+    os.makedirs(_tmp, exist_ok=True)
+    try:
+        with zipfile.ZipFile(_part) as _z:
+            for _info in _z.infolist():
+                _name = _info.filename.replace("\\", "/")
+                if _name.startswith("/") or ".." in _name.split("/"):
+                    raise RuntimeError("فایل دانلودشده سالم نیست")
+            _z.extractall(_tmp)
+        if not _lo_soffice_in(_tmp):
+            raise RuntimeError("در فایل دانلودشده LibreOffice پیدا نشد")
+        with open(os.path.join(_tmp, ".connectdl-lo.json"), "w",
+                  encoding="utf-8") as _f:
+            json.dump({"version": _m.get("version"),
+                       "sha256": _m.get("sha256"),
+                       "size": _m.get("size")}, _f)
+        shutil.rmtree(_dest, ignore_errors=True)
+        os.replace(_tmp, _dest)
+    except Exception:
+        shutil.rmtree(_tmp, ignore_errors=True)
+        raise
+    finally:
+        try: os.unlink(_part)
+        except Exception: pass
+    _so = _lo_soffice_in(_dest)
+    if not _so:
+        raise RuntimeError("LibreOffice بعد از بازشدن پیدا نشد")
+    return _so
+
+
 def tool_path(name):
+    if name == "soffice":
+        return (lo_cached_soffice() or bundled_tool_path("soffice.com")
+                or bundled_tool_path(name) or shutil.which("soffice.com")
+                or shutil.which(name))
     return bundled_tool_path(name) or shutil.which(name)
 
 def recorder_command(link, stem, segments):
@@ -114,7 +313,8 @@ def _recorder_env(stop_file=None):
     """Recorder child always speaks UTF-8, whatever the Windows
     locale/codepage (cp1252 crashed Persian log lines)."""
     env = {**os.environ, "PYTHONUNBUFFERED": "1",
-           "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+           "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
+           "CONNECTDL_GUI": "1"}
     if stop_file:
         env["CONNECTDL_STOP_FILE"] = stop_file
     return env
@@ -2557,7 +2757,7 @@ def slide_tool_warnings(which=None):
             "هشدار: pdftoppm (poppler) پیدا نشد — اسلایدهای PDF "
             "داخل ویدیو نمی‌آیند و جایشان سیاه می‌ماند. "
             "نصب روی Arch: sudo pacman -S poppler")
-    if _which("soffice") is None:
+    if _which("soffice") is None and os.name != "nt":
         warnings.append(
             "هشدار: soffice (LibreOffice) پیدا نشد — اسلایدهای "
             "PPTX رندر نمی‌شوند (PDF و شیر اسکرین مشکلی ندارند). "
@@ -3066,7 +3266,7 @@ def send_desktop_notification(title, body, tray=None, which=None,
             if icon_path and os.path.isfile(icon_path):
                 _argv += ["-i", str(icon_path)]
             _argv += [str(title), str(body)]
-            _run(_argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+            _run(_argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **_no_window_kwargs(_run))
             return "notify-send"
         except Exception:
             return None
@@ -3131,7 +3331,7 @@ def mp4_info(path):
             out = subprocess.run(
                 [ffprobe, "-v", "error", "-show_entries",
                  "format=duration", "-of", "json", path],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, **_no_window_kwargs())
             duration = float(json.loads(out.stdout)
                              ["format"]["duration"])
         except Exception:
@@ -3522,7 +3722,7 @@ def run_recorder(link, stem, segments=DEFAULT_SEGMENTS):
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", bufsize=1,
-        env=_recorder_env(_stop_file))
+        env=_recorder_env(_stop_file), **_no_window_kwargs())
     _last_progress = [None]
     _stats_state = {}
 
@@ -3554,7 +3754,48 @@ def run_recorder(link, stem, segments=DEFAULT_SEGMENTS):
         except Exception:
             pass
 
+    def _answer_need_libreoffice(payload):
+        _mb = (int((payload or {}).get("size") or 0)) / 1048576
+        print(with_log_timestamp(
+            "برای اسلایدهای پاورپوینت باید بخش LibreOffice "
+            "(حدود %.0f مگابایت، فقط همین یک بار) دانلود شود." % _mb))
+        try:
+            _ans = input("دانلود کنم؟ [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            _ans = ""
+        _send = "LO_SKIP"
+        if (_ans or "").strip().lower() in ("y", "yes", "بله"):
+            try:
+                _last = [0]
+                def _prog(done, total, speed):
+                    if done - _last[0] >= 5 * 1048576 or done == total:
+                        _last[0] = done
+                        print(with_log_timestamp(
+                            "دانلود بخش پاورپوینت: %.0f از %.0f "
+                            "مگابایت (%.1f مگابایت بر ثانیه)" % (
+                                done / 1048576,
+                                (total or done) / 1048576,
+                                speed / 1048576)), flush=True)
+                download_libreoffice(progress_cb=_prog)
+                _send = "LO_READY"
+            except Exception as _e:
+                print(with_log_timestamp(
+                    "دانلود بخش پاورپوینت نشد: %s — بدون اسلاید "
+                    "PPTX ادامه می‌دهم." % _e))
+        try:
+            proc.stdin.write(_send + "\n"); proc.stdin.flush()
+        except Exception:
+            pass
+
     def _print_recorder_line(line):
+        if line.startswith("__NEED_LIBREOFFICE__"):
+            try:
+                _payload = json.loads(
+                    line[len("__NEED_LIBREOFFICE__"):].strip())
+            except Exception:
+                _payload = {}
+            _answer_need_libreoffice(_payload)
+            return
         if line.startswith("__NEED_LINK__"):
             try:
                 _payload = json.loads(
@@ -3788,6 +4029,7 @@ if PYQT6_AVAILABLE:
         line_received = pyqtSignal(str)
         progress_received = pyqtSignal(dict)
         need_link_received = pyqtSignal(dict)
+        need_libreoffice_received = pyqtSignal(dict)
         finished_with_code = pyqtSignal(int)
 
         def __init__(self, link, stem, recorder_path,
@@ -3812,7 +4054,7 @@ if PYQT6_AVAILABLE:
             self.stop_file = make_stop_file()
             try:
                 self.proc = self.popen_factory(
-                    cmd, stdin=subprocess.PIPE,
+                    cmd, stdin=subprocess.PIPE, **_no_window_kwargs(subprocess.Popen),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
                     env=_recorder_env(self.stop_file))
@@ -3825,6 +4067,15 @@ if PYQT6_AVAILABLE:
             try:
                 for line in self.proc.stdout:
                     line = line.rstrip("\n")
+                    if line.startswith("__NEED_LIBREOFFICE__"):
+                        try:
+                            data = json.loads(
+                                line[len("__NEED_LIBREOFFICE__"):].strip())
+                            if isinstance(data, dict):
+                                self.need_libreoffice_received.emit(data)
+                        except Exception:
+                            pass
+                        continue
                     if line.startswith("__NEED_LINK__"):
                         try:
                             data = json.loads(
@@ -3865,6 +4116,15 @@ if PYQT6_AVAILABLE:
                 except Exception:
                     pass
 
+        def send_libreoffice_response(self, text):
+            if self.proc is not None and self.proc.stdin is not None:
+                try:
+                    self.proc.stdin.write(
+                        (text or "LO_SKIP").strip() + "\n")
+                    self.proc.stdin.flush()
+                except Exception:
+                    pass
+
         def request_stop(self):
             """توقف ملایم: فایل توقف ساخته می‌شود تا recorder ضبط را
             با بازسازی MP4 جزئی تمام کند (کد 130). SIGINT در ویندوز
@@ -3892,6 +4152,24 @@ if PYQT6_AVAILABLE:
                     self.proc.kill()
                 except Exception:
                     pass
+
+    class LibreOfficeDownloadThread(QThread):
+        progress = pyqtSignal(int, int, float)
+        done = pyqtSignal(bool, str)
+
+        def __init__(self):
+            super().__init__()
+            self.cancelled = False
+
+        def run(self):
+            try:
+                download_libreoffice(
+                    progress_cb=lambda d, t, sp: self.progress.emit(
+                        int(d), int(t), float(sp)),
+                    cancel_cb=lambda: self.cancelled)
+                self.done.emit(True, "")
+            except Exception as e:
+                self.done.emit(False, str(e))
 
     class RecorderWindow(QWidget):
         """پنجرهٔ اصلی — یک پنجره با دو لایه.
@@ -4354,6 +4632,53 @@ if PYQT6_AVAILABLE:
             _final.setVisible(False)
             self.final_card = _final
             _mid.addWidget(_final)
+            # کارت دانلود بخش پاورپوینت (LibreOffice هنگام نیاز):
+            # همان لایهٔ بلور، بدون پنجرهٔ جدا.
+            _lo = QFrame()
+            _lo.setObjectName("wizardCard")
+            _lo.setMinimumWidth(600)
+            _lo.setMaximumWidth(700)
+            _lolayout = QVBoxLayout(_lo)
+            _lolayout.setContentsMargins(26, 24, 26, 24)
+            _lolayout.setSpacing(14)
+            self.lo_title_label = QLabel("اسلایدهای پاورپوینت")
+            self.lo_title_label.setObjectName("titleLabel")
+            self.lo_title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            _lolayout.addWidget(self.lo_title_label)
+            self.lo_text_label = QLabel("")
+            self.lo_text_label.setWordWrap(True)
+            _lolayout.addWidget(self.lo_text_label)
+            self.lo_bar = QProgressBar()
+            self.lo_bar.setRange(0, 100)
+            self.lo_bar.setValue(0)
+            self.lo_bar.setVisible(False)
+            _lolayout.addWidget(self.lo_bar)
+            self.lo_status_label = QLabel("")
+            self.lo_status_label.setWordWrap(True)
+            _lolayout.addWidget(self.lo_status_label)
+            _lorow = QHBoxLayout()
+            _lorow.setSpacing(12)
+            self.lo_skip_button = QPushButton("بدون اسلاید ادامه بده")
+            self.lo_skip_button.setMinimumHeight(48)
+            self.lo_skip_button.clicked.connect(self._on_lo_skip)
+            self.lo_download_button = QPushButton("دانلود")
+            self.lo_download_button.setObjectName("downloadButton")
+            self.lo_download_button.setMinimumHeight(48)
+            self.lo_download_button.setMinimumWidth(140)
+            self.lo_download_button.clicked.connect(self._on_lo_download)
+            self.lo_cancel_button = QPushButton("لغو دانلود")
+            self.lo_cancel_button.setMinimumHeight(48)
+            self.lo_cancel_button.setVisible(False)
+            self.lo_cancel_button.clicked.connect(self._on_lo_cancel)
+            _lorow.addWidget(self.lo_skip_button)
+            _lorow.addStretch(1)
+            _lorow.addWidget(self.lo_cancel_button)
+            _lorow.addWidget(self.lo_download_button)
+            _lolayout.addLayout(_lorow)
+            _lo.setVisible(False)
+            self.lo_card = _lo
+            self._lo_thread = None
+            _mid.addWidget(_lo)
             _mid.addStretch(1)
             _outer.addLayout(_mid)
             _outer.addStretch(1)
@@ -4673,6 +4998,7 @@ if PYQT6_AVAILABLE:
             self._fade_overlay(False)
 
         def _show_wizard(self):
+            self.lo_card.setVisible(False)
             self.final_card.setVisible(False)
             self.wizard_card.setVisible(True)
             self._blur.setEnabled(True)
@@ -4686,6 +5012,7 @@ if PYQT6_AVAILABLE:
             self.final_path_label.setText(
                 _lines[-1] if len(_lines) > 1 else "")
             self.wizard_card.setVisible(False)
+            self.lo_card.setVisible(False)
             self.final_card.setVisible(True)
             self._blur.setEnabled(True)
             self._fade_overlay(True)
@@ -4759,6 +5086,8 @@ if PYQT6_AVAILABLE:
             self.thread.progress_received.connect(self._on_progress)
             self.thread.need_link_received.connect(
                 self._on_need_link)
+            self.thread.need_libreoffice_received.connect(
+                self._on_need_libreoffice)
             self.thread.finished_with_code.connect(self._on_finished)
             self.thread.start()
 
@@ -4887,6 +5216,86 @@ if PYQT6_AVAILABLE:
                 _w.setEnabled(not locked)
             for _pill in self.step_pills:
                 _pill.setEnabled(not locked)
+
+        def _on_need_libreoffice(self, payload):
+            _mb = (int((payload or {}).get("size") or 0)) / 1048576
+            self.status_label.setText(
+                "برای اسلایدهای پاورپوینت دانلود لازم است.")
+            self.lo_text_label.setText(
+                "این کلاس اسلاید پاورپوینت دارد. برای نمایش آن‌ها "
+                "باید بخش LibreOffice (حدود %.0f مگابایت) فقط همین "
+                "یک بار دانلود شود و در پوشهٔ دادهٔ برنامه می‌ماند؛ "
+                "دفعات بعد دوباره دانلود نمی‌شود." % _mb)
+            self.lo_status_label.setText("")
+            self.lo_bar.setValue(0)
+            self.lo_bar.setVisible(False)
+            self.lo_download_button.setText("دانلود")
+            self.lo_download_button.setVisible(True)
+            self.lo_download_button.setEnabled(True)
+            self.lo_skip_button.setVisible(True)
+            self.lo_skip_button.setEnabled(True)
+            self.lo_cancel_button.setVisible(False)
+            self.wizard_card.setVisible(False)
+            self.final_card.setVisible(False)
+            self.lo_card.setVisible(True)
+            self._blur.setEnabled(True)
+            self._fade_overlay(True)
+
+        def _lo_finish(self, answer):
+            self.lo_card.setVisible(False)
+            self._reveal_main_ui()
+            if self.thread is not None:
+                self.thread.send_libreoffice_response(answer)
+            self.status_label.setText(
+                "ساخت فایل ادامه دارد…" if answer == "LO_READY"
+                else "بدون اسلاید پاورپوینت ادامه می‌دهم…")
+
+        def _on_lo_skip(self):
+            self._append_log(
+                "بدون بخش پاورپوینت ادامه داده شد؛ اسلایدهای PPTX "
+                "در فایل نهایی نمی‌آیند.")
+            self._lo_finish("LO_SKIP")
+
+        def _on_lo_cancel(self):
+            if self._lo_thread is not None:
+                self._lo_thread.cancelled = True
+            self.lo_status_label.setText("در حال لغو دانلود…")
+
+        def _on_lo_download(self):
+            self.lo_download_button.setEnabled(False)
+            self.lo_skip_button.setEnabled(False)
+            self.lo_cancel_button.setVisible(True)
+            self.lo_bar.setVisible(True)
+            self.lo_bar.setValue(0)
+            self.lo_status_label.setText("در حال دانلود…")
+            self._lo_thread = LibreOfficeDownloadThread()
+            self._lo_thread.progress.connect(self._on_lo_progress)
+            self._lo_thread.done.connect(self._on_lo_done)
+            self._lo_thread.start()
+
+        def _on_lo_progress(self, done, total, speed):
+            if total:
+                self.lo_bar.setValue(min(100, int(done * 100 / total)))
+            self.lo_status_label.setText(
+                "دانلودشده: %.0f از %.0f مگابایت — سرعت %.1f "
+                "مگابایت بر ثانیه" % (done / 1048576,
+                                       (total or done) / 1048576,
+                                       speed / 1048576))
+
+        def _on_lo_done(self, ok, error):
+            self.lo_cancel_button.setVisible(False)
+            if ok:
+                self.lo_bar.setValue(100)
+                self._append_log("بخش پاورپوینت دانلود و آماده شد.")
+                self._lo_finish("LO_READY")
+                return
+            self.lo_status_label.setText(
+                "دانلود نشد: %s\nمی‌توانی دوباره تلاش کنی یا بدون "
+                "اسلاید ادامه بدهی." % error)
+            self.lo_download_button.setText("تلاش دوباره")
+            self.lo_download_button.setEnabled(True)
+            self.lo_skip_button.setEnabled(True)
+            self._append_log("دانلود بخش پاورپوینت نشد: %s" % error)
 
         def _on_need_link(self, payload):
             """پنجرهٔ لینک تازه: توضیح مشکل، ورودی لینک تازهٔ همان
@@ -5159,26 +5568,66 @@ def main(argv=None):
                     _checks.append("%s=%s" % (_tool, _tp))
                 _ff = subprocess.run([bundled_tool_path("ffmpeg"), "-version"],
                     capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=60)
+                    errors="replace", timeout=60, **_no_window_kwargs())
                 if _ff.returncode != 0 or "ffmpeg version" not in (_ff.stdout or ""):
                     raise RuntimeError("bundled ffmpeg -version failed")
                 _checks.append("ffmpeg-version-ok")
-                _so = None
-                for _cand in ("soffice.com", "soffice.exe", "soffice"):
-                    _so = bundled_tool_path(_cand.replace(".exe", "")) or _so
-                    _p2 = os.path.join(_MEIPASS or "", "libreoffice", "program", _cand)
-                    if os.path.isfile(_p2):
-                        _so = _p2; break
-                if not _so:
-                    raise RuntimeError("bundled soffice not found")
-                _checks.append("soffice=%s" % _so)
+                # LibreOffice must NOT be inside the exe anymore
+                if os.path.isdir(os.path.join(_MEIPASS or "", "libreoffice")):
+                    raise RuntimeError("LibreOffice still bundled in exe")
+                _checks.append("lo-not-bundled-ok")
+                _m = lo_manifest()
+                if not _m or not _m.get("sha256"):
+                    raise RuntimeError("lo-bundle.json manifest missing in exe")
+                _checks.append("lo-manifest-ok version=%s size=%s" % (
+                    _m.get("version"), _m.get("size")))
+            # on-demand mechanism: CI passes the real LO zip as a
+            # local file; download+hash+extract+convert must work
+            _test_zip = os.environ.get("CONNECTDL_LO_TEST_ZIP")
+            if _test_zip:
+                import hashlib as _hl
+                _data = open(_test_zip, "rb").read()
+                _tm = dict(lo_manifest() or {})
+                _tm.update({"sha256": _hl.sha256(_data).hexdigest(),
+                            "size": len(_data),
+                            "version": _tm.get("version") or "test"})
+                os.environ["CONNECTDL_LO_URL"] = \
+                    "file:///" + os.path.abspath(_test_zip).replace("\\", "/")
+                _so = download_libreoffice(manifest=_tm)
+                if not _so or not os.path.isfile(_so):
+                    raise RuntimeError("on-demand LO download failed")
+                if lo_cached_soffice(_tm) != _so:
+                    raise RuntimeError("on-demand LO cache reuse failed")
+                _checks.append("lo-ondemand-ok soffice=%s" % _so)
+                _pptx = os.environ.get("CONNECTDL_LO_TEST_PPTX")
+                if _pptx:
+                    _outdir = os.path.join(os.getcwd(), "lo-convert-out")
+                    os.makedirs(_outdir, exist_ok=True)
+                    _profile = os.path.join(os.getcwd(), "lo-profile-test")
+                    _r = subprocess.run(
+                        [_so, "--headless", "--norestore",
+                         "-env:UserInstallation=file:///" +
+                         _profile.replace("\\", "/"),
+                         "--convert-to", "pdf", "--outdir", _outdir,
+                         os.path.abspath(_pptx)],
+                        capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=240,
+                        **_no_window_kwargs())
+                    _pdf = os.path.join(
+                        _outdir,
+                        os.path.splitext(os.path.basename(_pptx))[0] + ".pdf")
+                    if _r.returncode != 0 or not os.path.isfile(_pdf):
+                        raise RuntimeError(
+                            "downloaded LO PPTX convert failed rc=%s %s"
+                            % (_r.returncode, (_r.stderr or "")[:300]))
+                    _checks.append("lo-convert-ok")
             # invalid link: Persian error, exit 2, no traceback
             _cmd = ([sys.executable, "--recorder"] if getattr(sys, "frozen", False)
                     else [sys.executable, "-u", os.path.abspath(__file__), "--recorder"])
             _bad = subprocess.run(_cmd + ["not-a-link", "-o",
                     os.path.join(os.getcwd(), "selftest-bad")],
                 capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=120, env=_recorder_env())
+                errors="replace", timeout=120, env=_recorder_env(), **_no_window_kwargs())
             _out = (_bad.stdout or "") + (_bad.stderr or "")
             if _bad.returncode != 2 or "Traceback" in _out or "\u062e\u0637\u0627" not in _out:
                 raise RuntimeError("invalid-link path bad rc=%s out=%r" % (_bad.returncode, _out[:400]))
@@ -5200,7 +5649,7 @@ def main(argv=None):
                          [sys.executable, "-u",
                           os.path.abspath(__file__), "--stop-stub"])
             _stub = subprocess.Popen(_stub_cmd, env=_env,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_no_window_kwargs())
             _deadline = time.time() + 90
             while time.time() < _deadline and not os.path.isfile(_ready):
                 if _stub.poll() is not None:
