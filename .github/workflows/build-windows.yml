@@ -160,7 +160,23 @@ jobs:
             $soffice = Get-ChildItem lo-admin -Recurse -Filter soffice.com -ErrorAction SilentlyContinue | Select-Object -First 1
           }
           if (-not $soffice) {
-            Write-Host "MSI route failed; trying choco libreoffice-still 7.6"
+            Write-Host "MSI route failed; trying PortableApps 7.6.7 mirror"
+            $pafUrls = @(
+              "https://download.nus.edu.sg/mirror/tdf/libreoffice/portable/7.6.7/LibreOfficePortable_7.6.7_MultilingualStandard.paf.exe",
+              "http://ftp.wh2.tu-dresden.de/pub/mirrors/libreoffice/portable/7.6.7/LibreOfficePortable_7.6.7_MultilingualStandard.paf.exe")
+            foreach ($u in $pafUrls) {
+              curl.exe -L --fail -A "Mozilla/5.0" -o lo.paf.exe $u
+              if ($LASTEXITCODE -eq 0) { Write-Host "got $u"; break }
+              Write-Host "failed $u"
+            }
+            if (Test-Path lo.paf.exe) {
+              & "C:\Program Files\7-Zip\7z.exe" x lo.paf.exe -olo-portable -y | Select-Object -Last 3
+              $soffice = Get-ChildItem lo-portable -Recurse -Filter soffice.com -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($soffice) { Write-Host "portable soffice=$($soffice.FullName)" }
+            }
+          }
+          if (-not $soffice) {
+            Write-Host "trying choco libreoffice-still 7.6"
             choco install libreoffice-still --version=7.6.6 -y --no-progress
             if (Test-Path "C:\Program Files\LibreOffice\program\soffice.com") {
               $soffice = Get-Item "C:\Program Files\LibreOffice\program\soffice.com"
