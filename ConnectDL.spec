@@ -51,6 +51,22 @@ for _n in _ucrt_dlls:
     _p=os.path.abspath(os.path.join(_ucrt_dir,_n))
     a.datas.append((_n,_p,"DATA"))
     a.datas.append((os.path.join("tools",_n),_p,"DATA"))
+# Explicit Qt platform plugins (qwindows.dll): offscreen CI hid a
+# silent Win7 startup death; never rely on hook collection alone.
+try:
+    import glob as _glob
+    import PyQt5 as _pyqt5
+    _qt_root=os.path.dirname(_pyqt5.__file__)
+    for _pat in ("Qt5/plugins/platforms/*.dll",
+                 "Qt/plugins/platforms/*.dll",
+                 "Qt5/plugins/imageformats/*.dll",
+                 "Qt/plugins/imageformats/*.dll"):
+        for _f in _glob.glob(os.path.join(_qt_root,_pat)):
+            _rel=os.path.relpath(_f,_qt_root)
+            a.datas.append((os.path.join("PyQt5",_rel),
+                            os.path.abspath(_f),"DATA"))
+except Exception:
+    pass
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
