@@ -47,3 +47,13 @@ downloaded once on first PPTX class.
    `ConnectDL-LibreOffice-v0.1.0.zip` to release v0.1.0 (workflow_dispatch).
 
 The exe cannot be built on Linux; no local build was done here.
+
+## Windows 7 build
+`ConnectDL-Windows7-v0.1.0.exe`: Windows 7 SP1 64-bit, Python 3.7.9
++ PyQt5. Python 3.8 was tried first and failed on a clean Win7 VM
+(`DLL load failed while importing _socket: The parameter is
+incorrect`) because 3.8 uses AddDllDirectory/SetDefaultDllDirectories,
+absent without KB3063858; 3.7.9 does not. UCRT/vcruntime DLLs are
+bundled app-local. If it still fails, install Windows updates
+KB2999226 (UCRT) and KB3063858 from Microsoft — never download DLLs
+from DLL sites.
