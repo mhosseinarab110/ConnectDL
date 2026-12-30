@@ -5815,7 +5815,9 @@ def main(argv=None):
             # GUI construct + screenshot (offscreen in CI)
             if PYQT6_AVAILABLE:
                 os.environ.pop("QT_QPA_PLATFORM", None) if os.environ.get("CONNECTDL_REAL_QT_PLATFORM") else os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+                _startup_log('creating QApplication (selftest) platform=%s' % (os.environ.get('QT_QPA_PLATFORM') or '(default windows)'))
                 _app = QApplication.instance() or QApplication([])
+                _startup_log('QApplication created')
                 _fam, _line = register_bundled_fonts()
                 _app.setFont(QFont(_fam or "Vazirmatn", 10))
                 _win = RecorderWindow(); _win.show()
