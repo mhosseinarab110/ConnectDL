@@ -19,6 +19,17 @@ for name in ("ffmpeg.exe", "ffprobe.exe"):
         datas.append((p, "tools"))
 if os.path.isfile("lo-bundle.json"):
     datas.append(("lo-bundle.json", "."))
+# Win7: clean Win7 SP1 has no UCRT (api-ms-win-crt-*.dll) that
+# Python 3.8/PyQt5/ffmpeg link against -> _socket DLL load failed.
+# CI drops redistributable UCRT+vcruntime DLLs in vendor/ucrt;
+# bundle app-local at extraction root (python/Qt) and tools/
+# (ffmpeg/ffprobe). Empty/absent on Win10/11 build.
+_ucrt_dir=os.path.join("vendor","ucrt")
+if os.path.isdir(_ucrt_dir):
+    for _n in sorted(os.listdir(_ucrt_dir)):
+        if _n.lower().endswith(".dll"):
+            datas.append((os.path.join(_ucrt_dir,_n),"."))
+            datas.append((os.path.join(_ucrt_dir,_n),"tools"))
 
 a = Analysis(
     ["app.py"],
