@@ -290,6 +290,7 @@ jobs:
           for pat in [base+'/python37.dll',base+'/DLLs/_socket.pyd',base+'/DLLs/_ssl.pyd','vendor/ffmpeg.exe']:
               if os.path.isfile(pat): targets.append(pat)
           targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt5/bin/Qt5Core.dll'))
+          targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt5/plugins/platforms/qwindows.dll'))
           bad=[]
           for t in targets:
               imps=[x.lower() for x in imports(t)]
@@ -323,12 +324,12 @@ jobs:
           }
           Write-Host "toc python+UCRT check ok"
           python -c "import sys; print(sys.version)"
-      - name: Smoke test Win7 exe (cp1252, on-demand LO)
+      - name: Smoke test Win7 exe (cp1252, on-demand LO, real windows Qt platform)
         timeout-minutes: 10
         shell: pwsh
         env:
           PYTHONIOENCODING: cp1252
-          QT_QPA_PLATFORM: offscreen
+          CONNECTDL_REAL_QT_PLATFORM: "1"
         run: |
           $env:CONNECTDL_LO_TEST_ZIP = "$PWD\ConnectDL-LibreOffice-Windows7-v0.1.0.zip"
           $env:CONNECTDL_LO_TEST_PPTX = "$PWD\smoke.pptx"
@@ -339,6 +340,10 @@ jobs:
           $st = Get-Content selftest.txt -Raw -Encoding UTF8
           foreach ($need in 'tls-ca-ok','ffmpeg-version-ok','lo-not-bundled-ok','lo-manifest-ok','lo-ondemand-ok','lo-convert-ok','invalid-link-persian-ok','stop-graceful-ok','gui-window-ok') { if ($st -notmatch [regex]::Escape($need)) { throw "selftest missing $need : $st" } }
           if (-not (Test-Path selftest-gui.png)) { throw "GUI screenshot missing" }
+          $slog = Get-Content dist\connectdl-startup.log -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+          Write-Host "startup log: $slog"
+          foreach ($need in 'Qt import ok: PyQt5','QApplication created') { if ($slog -notmatch [regex]::Escape($need)) { throw "startup log missing $need" } }
+          if ($slog -match 'Could not load the Qt platform plugin') { throw "qwindows plugin failed to load" }
           Write-Host "win7 selftest OK: $st"
       - uses: actions/upload-artifact@v4
         with:
