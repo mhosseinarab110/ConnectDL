@@ -73,6 +73,7 @@ jobs:
         shell: pwsh
         env:
           CONNECTDL_EXE_NAME: ConnectDL-v0.1.0
+          CONNECTDL_QT: pyqt6
         run: |
           pyinstaller --noconfirm ConnectDL.spec
           $exe = Get-Item dist\ConnectDL-v0.1.0.exe
@@ -307,6 +308,7 @@ jobs:
         shell: pwsh
         env:
           CONNECTDL_EXE_NAME: ConnectDL-Windows7-v0.1.0
+          CONNECTDL_QT: pyqt5
         run: |
           pyinstaller --noconfirm ConnectDL.spec
           $exe = Get-Item dist\ConnectDL-Windows7-v0.1.0.exe
@@ -319,6 +321,9 @@ jobs:
           # are checked from the PyInstaller build TOC instead.
           $toc = (Get-ChildItem build -Recurse -Filter '*.toc' | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
           if ($toc -match 'python312|python311|python310|python39|python38') { throw "modern python leaked into Win7 build" }
+          if ($toc -match 'PyQt6|Qt6Core|Qt6Gui|Qt6Widgets|qwindows\.dll.*Qt6') { throw "PyQt6/Qt6 leaked into Win7 build" }
+          Write-Host "no PyQt6/Qt6 in Win7 exe TOC"
+          if ($toc -notmatch 'PyQt5') { throw "PyQt5 missing from Win7 build" }
           foreach ($need in 'ucrtbase.dll','api-ms-win-crt-runtime-l1-1-0.dll','vcruntime140.dll') {
             if ($toc -notmatch [regex]::Escape($need)) { throw "UCRT $need not bundled in exe TOC" }
           }
@@ -342,7 +347,8 @@ jobs:
           if (-not (Test-Path selftest-gui.png)) { throw "GUI screenshot missing" }
           $slog = Get-Content dist\connectdl-startup.log -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
           Write-Host "startup log: $slog"
-          foreach ($need in 'Qt import ok: PyQt5','QApplication created') { if ($slog -notmatch [regex]::Escape($need)) { throw "startup log missing $need" } }
+          foreach ($need in 'Qt import trying: PyQt5 (forced, PyQt6 skipped)','Qt import ok: PyQt5','QApplication created') { if ($slog -notmatch [regex]::Escape($need)) { throw "startup log missing $need" } }
+          if ($slog -match 'Qt import trying: PyQt6|Qt import ok: PyQt6') { throw "Win7 exe attempted PyQt6" }
           if ($slog -match 'Could not load the Qt platform plugin') { throw "qwindows plugin failed to load" }
           Write-Host "win7 selftest OK: $st"
       - uses: actions/upload-artifact@v4
