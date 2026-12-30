@@ -146,34 +146,41 @@ jobs:
           Copy-Item "$($bin.FullName)\ffmpeg.exe" vendor\
           Copy-Item "$($bin.FullName)\ffprobe.exe" vendor\
           vendor\ffmpeg.exe -version | Select-Object -First 1
-      - name: Collect UCRT redistributable DLLs (clean Win7 has none)
+      - name: Collect Win7-era UCRT + VC runtime DLLs (app-local)
         shell: pwsh
         run: |
-          # Real Win7 VM: DLL load failed importing _socket - clean
-          # Win7 SP1 lacks UCRT api-ms-win-crt-*.dll. Bundle app-local.
+          # Clean Win7 SP1 has no UCRT. Do NOT take DLLs from the
+          # runner's latest SDK/System32: those runtimes import
+          # post-Win7 entry points -> 0xc0000139 during PyQt5
+          # import on real Win7 (Hossein VM log 2026-12-30).
+          # UCRT: pinned Windows SDK 10.0.17763 redist from NuGet.
+          # VC runtime: the pair shipped inside PyQt5 5.14.2
+          # (14.20, VS2019-era, Win7-supported), nothing else.
           New-Item -ItemType Directory -Force vendor\ucrt | Out-Null
-          $kits = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Redist" -Directory -ErrorAction SilentlyContinue
-          $src = $null
-          foreach ($k in $kits) {
-            $cand = Join-Path $k.FullName "ucrt\DLLs\x64"
-            if (Test-Path "$cand\ucrtbase.dll") { $src = $cand }
-            $cand2 = Join-Path $k.FullName "ucrt\DLLs\x64"
+          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/10.0.17763.4/microsoft.windows.sdk.cpp.10.0.17763.4.nupkg -OutFile sdk17763.zip
+          Expand-Archive sdk17763.zip -DestinationPath sdk17763
+          $src = Get-ChildItem sdk17763 -Recurse -Directory | Where-Object { $_.FullName -match 'Redist.*ucrt.DLLs.x64$' } | Select-Object -First 1
+          Write-Host "UCRT src=$($src.FullName)"
+          if (-not $src) { throw "UCRT 17763 redist not found in NuGet SDK" }
+          Copy-Item "$($src.FullName)\*.dll" vendor\ucrt\
+          $qtbin = python -c "import PyQt5,os;print(os.path.join(os.path.dirname(PyQt5.__file__),'Qt','bin'))"
+          Write-Host "Qt bin=$qtbin"
+          foreach ($d in 'vcruntime140.dll','msvcp140.dll') {
+            if (-not (Test-Path "$qtbin\$d")) { throw "$d not shipped in PyQt5 wheel" }
+            Copy-Item "$qtbin\$d" vendor\ucrt\ -Force
           }
-          if (-not $src) {
-            $found = Get-ChildItem "C:\Program Files (x86)\Windows Kits" -Recurse -Filter ucrtbase.dll -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'Redist.*x64' } | Select-Object -First 1
-            if ($found) { $src = $found.Directory.FullName }
+          Get-ChildItem vendor\ucrt | ForEach-Object {
+            $v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($_.FullName).FileVersion
+            Write-Host "$($_.Name) $v $($_.Length)"
           }
-          Write-Host "UCRT src=$src"
-          if (-not $src) { throw "UCRT redist DLLs not found in Windows SDK" }
-          Copy-Item "$src\*.dll" vendor\ucrt\
-          foreach ($d in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','concrt140.dll') {
-            foreach ($root in @((python -c "import sys;print(sys.base_prefix)"), "C:\Windows\System32")) {
-              if (Test-Path "$root\$d") { Copy-Item "$root\$d" vendor\ucrt\ -Force; break }
-            }
+          $ucrtv = [System.Diagnostics.FileVersionInfo]::GetVersionInfo("$PWD\vendor\ucrt\ucrtbase.dll").FileVersion
+          if ($ucrtv -notmatch '^10\.0\.17763\.') { throw "ucrtbase version $ucrtv, expected 10.0.17763.x" }
+          foreach ($d in 'vcruntime140.dll','msvcp140.dll') {
+            $v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo("$PWD\vendor\ucrt\$d").FileVersion
+            if ([version]$v -gt [version]'14.29.99999.99999') { throw "$d version $v too new for Win7" }
           }
-          Get-ChildItem vendor\ucrt | Select-Object Name,Length
-          if (-not (Test-Path vendor\ucrt\ucrtbase.dll)) { throw "ucrtbase.dll missing" }
           if (-not (Get-ChildItem vendor\ucrt -Filter 'api-ms-win-crt-*.dll')) { throw "api-ms-win-crt forwarders missing" }
+          Write-Host "win7-runtime-ok ucrt=$ucrtv"
       - name: Download + extract LibreOffice 7.6.7.2 MSI (no install)
         shell: pwsh
         run: |
@@ -285,13 +292,47 @@ jobs:
                   no=off(vals[3]); end=d.index(b'\0',no)
                   names.append(d[no:end].decode()); o+=20
               return names
+          def import_funcs(path):
+              d=open(path,'rb').read()
+              pe=struct.unpack_from('<I',d,0x3c)[0]
+              nsec=struct.unpack_from('<H',d,pe+6)[0]
+              opt=pe+24; magic=struct.unpack_from('<H',d,opt)[0]
+              dd=opt+(112 if magic==0x20b else 96)
+              imp_rva=struct.unpack_from('<I',d,dd+8)[0]
+              secs=[]
+              for i in range(nsec):
+                  o=opt+struct.unpack_from('<H',d,pe+20)[0]+i*40
+                  vs,va,rs,rp=struct.unpack_from('<IIII',d,o+8); secs.append((va,vs,rp,rs))
+              def off(rva):
+                  for va,vs,rp,rs in secs:
+                      if va<=rva<va+max(vs,rs): return rp+(rva-va)
+                  return rva
+              funcs=[]; o=off(imp_rva); thunk_size=8 if magic==0x20b else 4; fmt='<Q' if magic==0x20b else '<I'
+              while True:
+                  vals=struct.unpack_from('<IIIII',d,o)
+                  if not any(vals): break
+                  ilt=vals[0] or vals[4]; to=off(ilt)
+                  while True:
+                      v=struct.unpack_from(fmt,d,to)[0]
+                      if not v: break
+                      if not (v>>63 if magic==0x20b else v>>31):
+                          no=off(v)+2; end=d.index(b'\0',no)
+                          funcs.append(d[no:end].decode(errors='replace'))
+                      to+=thunk_size
+                  o+=20
+              return funcs
           bundled={os.path.basename(x).lower() for x in glob.glob('vendor/ucrt/*.dll')}
           targets=[]
           base=sys.base_prefix
           for pat in [base+'/python37.dll',base+'/DLLs/_socket.pyd',base+'/DLLs/_ssl.pyd','vendor/ffmpeg.exe']:
               if os.path.isfile(pat): targets.append(pat)
-          targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt5/bin/Qt5Core.dll'))
-          targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt5/plugins/platforms/qwindows.dll'))
+          targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt/bin/Qt5Core.dll'))
+          targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt/bin/Qt5Gui.dll'))
+          targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt/bin/Qt5Widgets.dll'))
+          targets+=glob.glob('vendor/ucrt/ucrtbase.dll')
+          targets+=glob.glob('vendor/ucrt/vcruntime140.dll')
+          targets+=glob.glob('vendor/ucrt/msvcp140.dll')
+          targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt/plugins/platforms/qwindows.dll'))
           bad=[]
           for t in targets:
               imps=[x.lower() for x in imports(t)]
@@ -300,6 +341,13 @@ jobs:
                   if x.startswith('api-ms-win-crt-') and x not in bundled: bad.append((t,x))
                   if x.startswith('api-ms-win-core-path'): bad.append((t,x))
           print('bundled ucrt',sorted(bundled))
+          # Post-Win7 entry points: static import of any of these
+          # is exactly the 0xc0000139 seen on clean Win7.
+          DENY={'SetThreadDescription','GetThreadDescription','GetSystemTimePreciseAsFileTime','CreateFile2','SetDefaultDllDirectories','AddDllDirectory','RemoveDllDirectory','GetFileInformationByName','SetFileInformationByName','DiscardVirtualMemory','OfferVirtualMemory','ReclaimVirtualMemory','PrefetchVirtualMemory','GetProcessInformation','SetProcessInformation','GetThreadInformation','SetThreadInformation','IsProcessCritical','GetPackageFamilyName','GetCurrentPackageFullName','AppPolicyGetProcessTerminationMethod','CreateAppContainerProfile','DeriveAppContainerSidFromAppContainerName','GetAppContainerFolderPath','RoInitialize','RoActivateInstance','WindowsCreateString','CoCreateInstanceFromApp','GetDpiForWindow','GetDpiForSystem','AdjustWindowRectExForDpi','SetThreadDpiAwarenessContext','EnableNonClientDpiScaling','GetSystemMetricsForDpi','SystemParametersInfoForDpi','CreateWindowInBand','GetWindowBand','SetWindowBand','GetCurrentInputMessageSource','GetPointerInfo','EnableMouseInPointer','IsMouseInPointerEnabled','RegisterTouchHitTestingWindow','CreateSyntheticPointerDevice','InjectSyntheticPointerInput','InitializeTouchInjection','InjectTouchInput','GetPointerFrameInfo','SkipPointerFrameMessages','GetPointerType','RegisterPointerDeviceNotifications','GetPointerDevice','GetPointerDevices','GetPointerDeviceRects','GetPointerDeviceProperties','GetRawPointerDeviceData','GetCurrentThreadStackLimits','SetThreadStackGuarantee','GetThreadStackGuarantee','GetNumaNodeProcessorMaskEx','GetProcessMitigationPolicy','SetProcessMitigationPolicy','IsWow64Process2','GetMachineTypeAttributes','NtQuerySystemInformation'}
+          for t in targets:
+              hits=sorted(set(import_funcs(t)) & DENY)
+              print('funcs',t,'deny-hits',hits)
+              for h in hits: bad.append((t,'post-win7:'+h))
           if bad: raise SystemExit('uncovered imports %r'%bad)
           print('pe-imports-ok')
           '@ | Set-Content pe_check.py -Encoding utf8
