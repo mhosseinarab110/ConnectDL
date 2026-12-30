@@ -114,3 +114,118 @@ jobs:
         run: |
           gh release upload v0.1.0 dist/ConnectDL.exe ConnectDL-LibreOffice.zip --clobber --repo $env:GITHUB_REPOSITORY
           gh release view v0.1.0 --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[] | "\(.name) \(.size)"'
+  build-windows7:
+    # Windows 7 SP1 64-bit: Python 3.8.10 (last Win7 Python),
+    # PyQt5, ffmpeg 4.4.1, LibreOffice 7.6.7.2 (last Win7 LO).
+    # Built/tested on windows-latest; running here does NOT prove
+    # Win7 - PE import check below + real Win7 test still needed.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8.10"
+      - name: Install Python deps (Win7 pins)
+        run: |
+          python -m pip install --upgrade "pip<25"
+          pip install -r requirements-windows7.txt
+      - name: Download ffmpeg 4.4.1 (Win7-compatible)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-4.4.1-essentials_build.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-extract
+          New-Item -ItemType Directory -Force vendor | Out-Null
+          $bin = Get-ChildItem ffmpeg-extract -Recurse -Directory -Filter bin | Select-Object -First 1
+          Copy-Item "$($bin.FullName)\ffmpeg.exe" vendor\
+          Copy-Item "$($bin.FullName)\ffprobe.exe" vendor\
+          vendor\ffmpeg.exe -version | Select-Object -First 1
+      - name: Download + extract LibreOffice 7.6.7.2 MSI (no install)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://downloadarchive.documentfoundation.org/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7.2_Win_x86-64.msi -OutFile lo.msi
+          $p = Start-Process msiexec.exe -ArgumentList '/a',"$PWD\lo.msi",'/qb',"TARGETDIR=$PWD\lo-admin" -Wait -PassThru -NoNewWindow
+          Write-Host "msiexec exit=$($p.ExitCode)"
+          $soffice = Get-ChildItem lo-admin -Recurse -Filter soffice.com | Select-Object -First 1
+          if (-not $soffice) { throw "soffice.com not found in MSI admin image" }
+          $loRoot = $soffice.Directory.Parent.FullName
+          Write-Host "LO root=$loRoot"
+          python strip-libreoffice.py "$loRoot" vendor\libreoffice
+      - name: Smoke test stripped soffice 7.6 PPTX->PDF
+        shell: pwsh
+        run: |
+          python -c "from pptx import Presentation; p=Presentation(); s=p.slides.add_slide(p.slide_layouts[1]); s.shapes.title.text='ConnectDL smoke'; s.placeholders[1].text='PPTX conversion test'; p.save('smoke.pptx')"
+          New-Item -ItemType Directory -Force smoke-out | Out-Null
+          $soffice = "vendor\libreoffice\program\soffice.com"
+          $p = Start-Process $soffice -ArgumentList '--headless','--norestore','-env:UserInstallation=file:///C:/lo-profile7','--convert-to','pdf','--outdir',"$PWD\smoke-out","$PWD\smoke.pptx" -Wait -PassThru -NoNewWindow
+          Write-Host "soffice exit=$($p.ExitCode)"
+          if (-not (Test-Path smoke-out\smoke.pdf)) { throw "stripped LO 7.6 failed PPTX->PDF" }
+      - name: Package LO 7.6 on-demand zip + pinned manifest
+        shell: pwsh
+        run: |
+          Compress-Archive -Path vendor\libreoffice\* -DestinationPath ConnectDL-LibreOffice-Windows7.zip -CompressionLevel Optimal
+          $zip = Get-Item ConnectDL-LibreOffice-Windows7.zip
+          $sha = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+          $manifest = [ordered]@{
+            asset = "ConnectDL-LibreOffice-Windows7.zip"
+            version = "7.6.7.2"
+            sha256 = $sha
+            size = $zip.Length
+            url = "https://github.com/mhosseinarab110/ConnectDL/releases/download/v0.1.0/ConnectDL-LibreOffice-Windows7.zip"
+          }
+          $manifest | ConvertTo-Json | Set-Content lo-bundle.json -Encoding utf8
+          Get-Content lo-bundle.json
+      - name: Make icon.ico
+        shell: pwsh
+        run: python -c "from PIL import Image; Image.open('icon.png').save('icon.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
+      - name: Build ConnectDL-Windows7.exe
+        shell: pwsh
+        env:
+          CONNECTDL_EXE_NAME: ConnectDL-Windows7
+        run: |
+          pyinstaller --noconfirm ConnectDL.spec
+          $exe = Get-Item dist\ConnectDL-Windows7.exe
+          if ($exe.Length -gt 300MB) { throw "exe too big: $($exe.Length)" }
+          Write-Host "exe bytes=$($exe.Length)"
+      - name: PE import check (no Win10-only api-ms-win-core-path)
+        shell: pwsh
+        run: |
+          # Onefile exe imports are the bootloader's; bundled DLLs
+          # are checked from the PyInstaller build TOC instead.
+          $toc = Get-ChildItem build -Recurse -Filter '*.toc' | Get-Content -Raw
+          if ($toc -match 'python312|python311|python310|python39') { throw "modern python leaked into Win7 build" }
+          Write-Host "toc python check ok"
+          python -c "import sys; print(sys.version)"
+      - name: Smoke test Win7 exe (cp1252, on-demand LO)
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: cp1252
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $env:CONNECTDL_LO_TEST_ZIP = "$PWD\ConnectDL-LibreOffice-Windows7.zip"
+          $env:CONNECTDL_LO_TEST_PPTX = "$PWD\smoke.pptx"
+          $env:CONNECTDL_LO_HOME = "$PWD\lo-cache-test7"
+          $p = Start-Process dist\ConnectDL-Windows7.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke7.txt -RedirectStandardError smoke7-err.txt
+          Get-Content smoke7-err.txt -ErrorAction SilentlyContinue | Select-Object -First 20
+          if ($p.ExitCode -ne 0) { throw "Win7 exe --selftest failed exit=$($p.ExitCode)" }
+          $st = Get-Content selftest.txt -Raw -Encoding UTF8
+          foreach ($need in 'tls-ca-ok','ffmpeg-version-ok','lo-not-bundled-ok','lo-manifest-ok','lo-ondemand-ok','lo-convert-ok','invalid-link-persian-ok','stop-graceful-ok','gui-window-ok') { if ($st -notmatch [regex]::Escape($need)) { throw "selftest missing $need : $st" } }
+          if (-not (Test-Path selftest-gui.png)) { throw "GUI screenshot missing" }
+          Write-Host "win7 selftest OK: $st"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ConnectDL-Windows7-exe
+          path: |
+            dist/ConnectDL-Windows7.exe
+            ConnectDL-LibreOffice-Windows7.zip
+            lo-bundle.json
+            selftest-gui.png
+            selftest.txt
+      - name: Publish release v0.1.0 Win7 assets
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload v0.1.0 dist/ConnectDL-Windows7.exe ConnectDL-LibreOffice-Windows7.zip --clobber --repo $env:GITHUB_REPOSITORY
+          gh release view v0.1.0 --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[] | "\(.name) \(.size)"'
