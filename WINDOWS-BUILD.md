@@ -1,9 +1,9 @@
 # ConnectDL Windows build (0.1.0)
 
-Single `ConnectDL.exe` for an empty Windows: Python, PyQt6, ffmpeg,
+Single `ConnectDL-v0.1.0.exe` for an empty Windows: Python, PyQt6, ffmpeg,
 ffprobe, PyMuPDF (PDF rendering — replaces poppler). Nothing to
 install. LibreOffice is NOT bundled (it dominated size/startup):
-CI strips it, publishes `ConnectDL-LibreOffice.zip` as a separate
+CI strips it, publishes `ConnectDL-LibreOffice-v0.1.0.zip` as a separate
 release asset, and embeds `lo-bundle.json` (pinned version, SHA256,
 size) into the exe. On first PPTX need the app asks, downloads the
 zip once, verifies the hash, extracts to
@@ -42,8 +42,8 @@ downloaded once on first PPTX class.
 ## How to build
 
 1. Put this folder in a GitHub repo (files at repo root).
-2. Actions tab → "Build ConnectDL.exe (Windows)" → Run workflow.
-3. The workflow publishes `ConnectDL.exe` and
-   `ConnectDL-LibreOffice.zip` to release v0.1.0 (workflow_dispatch).
+2. Actions tab → "Build ConnectDL-v0.1.0.exe (Windows)" → Run workflow.
+3. The workflow publishes `ConnectDL-v0.1.0.exe` and
+   `ConnectDL-LibreOffice-v0.1.0.zip` to release v0.1.0 (workflow_dispatch).
 
 The exe cannot be built on Linux; no local build was done here.
