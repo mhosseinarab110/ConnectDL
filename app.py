@@ -45,6 +45,52 @@ import urllib.request
 import zipfile
 import zlib
 
+# --- early startup log (before Qt import) ---
+# Windowed frozen exe has no console: a silent startup death
+# (Qt platform plugin / DLL load) left no trace on Win7.
+# Log every stage beside the exe and in %TEMP%, capture stderr
+# + faulthandler there, so any failure is visible in a file.
+_STARTUP_LOG_PATHS = []
+def _startup_log(msg):
+    try:
+        _line = "[%s] %s\n" % (
+            datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S"), msg)
+    except Exception:
+        _line = str(msg) + "\n"
+    for _path in list(_STARTUP_LOG_PATHS):
+        try:
+            with open(_path, "a", encoding="utf-8",
+                      errors="replace") as _f:
+                _f.write(_line)
+        except Exception:
+            pass
+try:
+    _exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    for _d in (_exe_dir, tempfile.gettempdir(), os.getcwd()):
+        _cand = os.path.join(_d, "connectdl-startup.log")
+        if _cand not in _STARTUP_LOG_PATHS:
+            _STARTUP_LOG_PATHS.append(_cand)
+    if getattr(sys, "frozen", False):
+        os.environ.setdefault("QT_DEBUG_PLUGINS", "1")
+        try:
+            _logf = open(_STARTUP_LOG_PATHS[0], "a",
+                         encoding="utf-8", errors="replace",
+                         buffering=1)
+            sys.stderr = _logf
+            if getattr(sys, "stdout", None) is None:
+                sys.stdout = _logf
+            import faulthandler as _fh
+            _fh.enable(file=_logf)
+        except Exception:
+            pass
+    _startup_log("start exe=%s python=%s frozen=%s meipass=%s argv=%r"
+                 % (sys.executable, sys.version.split()[0],
+                    bool(getattr(sys, "frozen", False)),
+                    getattr(sys, "_MEIPASS", None), sys.argv[1:]))
+except Exception:
+    pass
+
+
 try:
     from PyQt6.QtCore import (QByteArray, QEasingCurve,
                               QPropertyAnimation, Qt,
@@ -61,6 +107,7 @@ try:
         QSystemTrayIcon, QVBoxLayout, QWidget)
     PYQT6_AVAILABLE = True
     PYQT_VERSION = 6
+    _startup_log('Qt import ok: PyQt6')
 except ImportError:
     try:
         # Windows 7 build: PyQt6/Qt6 dropped Win7, PyQt5/Qt5.15 is
@@ -95,9 +142,11 @@ except ImportError:
                         pass
         PYQT6_AVAILABLE = True
         PYQT_VERSION = 5
-    except ImportError:
+        _startup_log('Qt import ok: PyQt5 (Win7 build)')
+    except ImportError as _qt_err:
         PYQT6_AVAILABLE = False
         PYQT_VERSION = 0
+        _startup_log('Qt import FAILED: %r' % (_qt_err,))
 
 
 def _force_utf8_stdio():
@@ -5521,7 +5570,32 @@ def gui_main(argv=None):
         print("یا با --cli از نسخه ترمینالی استفاده کن:")
         print("  python3 app.py --cli")
         return 2
+    # Frozen onefile: point Qt at the bundled platform plugins
+    # explicitly (qwindows.dll). Offscreen CI never exercised
+    # this; on clean Win7 a plugin load failure aborts silently.
+    try:
+        _roots = [r for r in (getattr(sys, "_MEIPASS", None),
+                 os.path.dirname(os.path.abspath(sys.executable))) if r]
+        for _root in _roots:
+            for _rel in (os.path.join("PyQt5", "Qt5", "plugins"),
+                         os.path.join("PyQt5", "Qt", "plugins"),
+                         os.path.join("PyQt6", "Qt6", "plugins"),
+                         "plugins"):
+                _plug = os.path.join(_root, _rel)
+                _plat = os.path.join(_plug, "platforms")
+                if os.path.isdir(_plat):
+                    os.environ.setdefault(
+                        "QT_QPA_PLATFORM_PLUGIN_PATH", _plat)
+                    os.environ.setdefault("QT_PLUGIN_PATH", _plug)
+                    _startup_log("Qt plugin path %s files=%r" % (
+                        _plat, sorted(os.listdir(_plat))))
+                    break
+    except Exception as _e:
+        _startup_log("Qt plugin path setup failed: %r" % (_e,))
+    _startup_log("creating QApplication platform=%s" % (
+        os.environ.get("QT_QPA_PLATFORM") or "(default windows)"))
     app = QApplication(argv if argv is not None else sys.argv)
+    _startup_log("QApplication created")
     app.setApplicationName(APP_NAME)
     # لوگوی برنامه روی خود برنامه و پنجرهٔ اصلی تنظیم می‌شود تا
     # در تسک‌بار/داک همان لوگو دیده شود.
@@ -5555,10 +5629,15 @@ def gui_main(argv=None):
         except Exception:
             pass
     sys.excepthook = _hook
+    _startup_log('constructing main window')
     win = RecorderWindow()
+    _startup_log('showing main window')
     win.show()
+    _startup_log('main window shown')
     QTimer.singleShot(0, win._refresh_layout_deep)
-    return app.exec()
+    _rc = app.exec() if hasattr(app, 'exec') else app.exec_()
+    _startup_log('event loop exited rc=%s' % (_rc,))
+    return _rc
 
 
 def main(argv=None):
@@ -5735,7 +5814,7 @@ def main(argv=None):
             _checks.append("stop-graceful-ok")
             # GUI construct + screenshot (offscreen in CI)
             if PYQT6_AVAILABLE:
-                os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+                os.environ.pop("QT_QPA_PLATFORM", None) if os.environ.get("CONNECTDL_REAL_QT_PLATFORM") else os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
                 _app = QApplication.instance() or QApplication([])
                 _fam, _line = register_bundled_fonts()
                 _app.setFont(QFont(_fam or "Vazirmatn", 10))
@@ -5824,6 +5903,11 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as _e:
+        try:
+            import traceback as _tb2
+            _startup_log('FATAL ' + ''.join(_tb2.format_exception(type(_e), _e, _e.__traceback__)))
+        except Exception:
+            pass
         try:
             print(f"خطا: {_e} — برنامه بسته شد؛ دوباره اجرا کن.", flush=True)
         except Exception:
