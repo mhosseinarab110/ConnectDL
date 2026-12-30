@@ -177,7 +177,8 @@ jobs:
           if ($ucrtv -notmatch '^10\.0\.17763\.') { throw "ucrtbase version $ucrtv, expected 10.0.17763.x" }
           foreach ($d in 'vcruntime140.dll','msvcp140.dll') {
             $v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo("$PWD\vendor\ucrt\$d").FileVersion
-            if ([version]$v -gt [version]'14.29.99999.99999') { throw "$d version $v too new for Win7" }
+            $vnum = [regex]::Match($v, '^[0-9]+(\.[0-9]+)+').Value
+            if ([version]$vnum -gt [version]'14.29.99999.99999') { throw "$d version $v too new for Win7" }
           }
           if (-not (Get-ChildItem vendor\ucrt -Filter 'api-ms-win-crt-*.dll')) { throw "api-ms-win-crt forwarders missing" }
           Write-Host "win7-runtime-ok ucrt=$ucrtv"
