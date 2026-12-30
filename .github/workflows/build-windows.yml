@@ -145,10 +145,12 @@ jobs:
           $urls = @(
             "https://downloadarchive.documentfoundation.org/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7.2_Win_x86-64.msi",
             "https://download.documentfoundation.org/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7.2_Win_x86-64.msi",
-            "https://downloadarchive.documentfoundation.org/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7_Win_x86-64.msi")
+            "https://ftp.osuosl.org/pub/tdf/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7.2_Win_x86-64.msi",
+            "https://mirrors.dotsrc.org/tdf/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7.2_Win_x86-64.msi",
+            "https://mirror.23m.com/tdf/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7.2_Win_x86-64.msi")
           $ok = $false
           foreach ($u in $urls) {
-            try { Invoke-WebRequest $u -OutFile lo.msi; $ok = $true; Write-Host "got $u"; break }
+            try { curl.exe -L --fail --retry 3 -A "Mozilla/5.0" -o lo.msi $u; if ($LASTEXITCODE -ne 0) { throw "curl $LASTEXITCODE" }; $ok = $true; Write-Host "got $u"; break }
             catch { Write-Host "failed $u : $($_.Exception.Message)" }
           }
           if ($ok) {
@@ -158,7 +160,7 @@ jobs:
           }
           if (-not $soffice) {
             Write-Host "MSI route failed; trying choco libreoffice-still 7.6"
-            choco install libreoffice-still --version=7.6.7.2 -y --no-progress
+            choco install libreoffice-still --version=7.6.7 -y --no-progress
             if (Test-Path "C:\Program Files\LibreOffice\program\soffice.com") {
               $soffice = Get-Item "C:\Program Files\LibreOffice\program\soffice.com"
             }
