@@ -160,7 +160,7 @@ jobs:
           }
           if (-not $soffice) {
             Write-Host "MSI route failed; trying choco libreoffice-still 7.6"
-            choco install libreoffice-still --version=7.6.7 -y --no-progress
+            choco install libreoffice-still --version=7.6.6 -y --no-progress
             if (Test-Path "C:\Program Files\LibreOffice\program\soffice.com") {
               $soffice = Get-Item "C:\Program Files\LibreOffice\program\soffice.com"
             }
@@ -187,7 +187,7 @@ jobs:
           $sha = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
           $manifest = [ordered]@{
             asset = "ConnectDL-LibreOffice-Windows7.zip"
-            version = "7.6.7.2"
+            version = "7.6.6"
             sha256 = $sha
             size = $zip.Length
             url = "https://github.com/mhosseinarab110/ConnectDL/releases/download/v0.1.0/ConnectDL-LibreOffice-Windows7.zip"
