@@ -319,9 +319,14 @@ jobs:
         run: |
           # Onefile exe imports are the bootloader's; bundled DLLs
           # are checked from the PyInstaller build TOC instead.
-          $toc = (Get-ChildItem build -Recurse -Filter '*.toc' | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
+          # Only the EXE/PKG toc (bundled files), not Analysis toc
+          # which legitimately lists the PyQt6 excludes.
+          $tocFiles = Get-ChildItem build -Recurse -Filter '*.toc' | Where-Object { $_.Name -match 'EXE|PKG' }
+          Write-Host "toc files: $($tocFiles.FullName -join ', ')"
+          $toc = ($tocFiles | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
+          $toc -split "`n" | Where-Object { $_ -match 'PyQt6|Qt6' } | ForEach-Object { Write-Host "TOC-MATCH: $_" }
           if ($toc -match 'python312|python311|python310|python39|python38') { throw "modern python leaked into Win7 build" }
-          if ($toc -match 'PyQt6|Qt6Core|Qt6Gui|Qt6Widgets|qwindows\.dll.*Qt6') { throw "PyQt6/Qt6 leaked into Win7 build" }
+          if ($toc -match 'PyQt6[\\/]|Qt6(Core|Gui|Widgets)\.dll') { throw "PyQt6/Qt6 leaked into Win7 build" }
           Write-Host "no PyQt6/Qt6 in Win7 exe TOC"
           if ($toc -notmatch 'PyQt5') { throw "PyQt5 missing from Win7 build" }
           foreach ($need in 'ucrtbase.dll','api-ms-win-crt-runtime-l1-1-0.dll','vcruntime140.dll') {
