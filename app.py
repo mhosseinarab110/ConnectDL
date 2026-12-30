@@ -60,8 +60,44 @@ try:
         QStackedLayout, QStackedWidget, QStyle,
         QSystemTrayIcon, QVBoxLayout, QWidget)
     PYQT6_AVAILABLE = True
+    PYQT_VERSION = 6
 except ImportError:
-    PYQT6_AVAILABLE = False
+    try:
+        # Windows 7 build: PyQt6/Qt6 dropped Win7, PyQt5/Qt5.15 is
+        # the last line that runs there. Same GUI code; scoped Qt6
+        # enum names are aliased onto the flat Qt5 enums below.
+        from PyQt5.QtCore import (QByteArray, QEasingCurve,
+                                  QPropertyAnimation, Qt,
+                                  QThread, QTimer, pyqtSignal)
+        from PyQt5.QtGui import (QFont, QFontDatabase, QIcon, QPixmap,
+                                 QTextBlockFormat, QTextCursor,
+                                 QTextOption)
+        from PyQt5.QtWidgets import (
+            QApplication, QDialog, QFileDialog, QFrame,
+            QGraphicsBlurEffect, QGraphicsOpacityEffect, QGridLayout,
+            QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
+            QProgressBar, QPushButton, QSizePolicy, QSlider,
+            QStackedLayout, QStackedWidget, QStyle,
+            QSystemTrayIcon, QVBoxLayout, QWidget)
+        for _cls, _names in (
+                (Qt, ("AlignmentFlag", "LayoutDirection",
+                      "Orientation", "TextInteractionFlag")),
+                (QEasingCurve, ("Type",)),
+                (QSizePolicy, ("Policy",)),
+                (QStackedLayout, ("StackingMode",)),
+                (QStyle, ("StandardPixmap",)),
+                (QTextOption, ("WrapMode",))):
+            for _n in _names:
+                if not hasattr(_cls, _n):
+                    try:
+                        setattr(_cls, _n, _cls)
+                    except Exception:
+                        pass
+        PYQT6_AVAILABLE = True
+        PYQT_VERSION = 5
+    except ImportError:
+        PYQT6_AVAILABLE = False
+        PYQT_VERSION = 0
 
 
 def _force_utf8_stdio():
