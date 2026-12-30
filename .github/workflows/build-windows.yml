@@ -139,6 +139,34 @@ jobs:
           Copy-Item "$($bin.FullName)\ffmpeg.exe" vendor\
           Copy-Item "$($bin.FullName)\ffprobe.exe" vendor\
           vendor\ffmpeg.exe -version | Select-Object -First 1
+      - name: Collect UCRT redistributable DLLs (clean Win7 has none)
+        shell: pwsh
+        run: |
+          # Real Win7 VM: DLL load failed importing _socket - clean
+          # Win7 SP1 lacks UCRT api-ms-win-crt-*.dll. Bundle app-local.
+          New-Item -ItemType Directory -Force vendor\ucrt | Out-Null
+          $kits = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Redist" -Directory -ErrorAction SilentlyContinue
+          $src = $null
+          foreach ($k in $kits) {
+            $cand = Join-Path $k.FullName "ucrt\DLLs\x64"
+            if (Test-Path "$cand\ucrtbase.dll") { $src = $cand }
+            $cand2 = Join-Path $k.FullName "ucrt\DLLs\x64"
+          }
+          if (-not $src) {
+            $found = Get-ChildItem "C:\Program Files (x86)\Windows Kits" -Recurse -Filter ucrtbase.dll -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'Redist.*x64' } | Select-Object -First 1
+            if ($found) { $src = $found.Directory.FullName }
+          }
+          Write-Host "UCRT src=$src"
+          if (-not $src) { throw "UCRT redist DLLs not found in Windows SDK" }
+          Copy-Item "$src\*.dll" vendor\ucrt\
+          foreach ($d in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','concrt140.dll') {
+            foreach ($root in @((python -c "import sys;print(sys.base_prefix)"), "C:\Windows\System32")) {
+              if (Test-Path "$root\$d") { Copy-Item "$root\$d" vendor\ucrt\ -Force; break }
+            }
+          }
+          Get-ChildItem vendor\ucrt | Select-Object Name,Length
+          if (-not (Test-Path vendor\ucrt\ucrtbase.dll)) { throw "ucrtbase.dll missing" }
+          if (-not (Get-ChildItem vendor\ucrt -Filter 'api-ms-win-crt-*.dll')) { throw "api-ms-win-crt forwarders missing" }
       - name: Download + extract LibreOffice 7.6.7.2 MSI (no install)
         shell: pwsh
         run: |
@@ -207,6 +235,7 @@ jobs:
       - name: Package LO 7.6 on-demand zip + pinned manifest
         shell: pwsh
         run: |
+          Copy-Item vendor\ucrt\*.dll vendor\libreoffice\program\ -Force
           Compress-Archive -Path vendor\libreoffice\* -DestinationPath ConnectDL-LibreOffice-Windows7.zip -CompressionLevel Optimal
           $zip = Get-Item ConnectDL-LibreOffice-Windows7.zip
           $sha = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
@@ -222,6 +251,51 @@ jobs:
       - name: Make icon.ico
         shell: pwsh
         run: python -c "from PIL import Image; Image.open('icon.png').save('icon.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
+      - name: PE imports check (api-ms deps covered by bundled UCRT)
+        shell: pwsh
+        run: |
+          @'
+          import os, struct, sys, glob
+          def imports(path):
+              d=open(path,'rb').read()
+              pe=struct.unpack_from('<I',d,0x3c)[0]
+              nsec=struct.unpack_from('<H',d,pe+6)[0]
+              opt=pe+24; magic=struct.unpack_from('<H',d,opt)[0]
+              dd=opt+(112 if magic==0x20b else 96)
+              imp_rva=struct.unpack_from('<I',d,dd+8)[0]
+              secs=[]
+              for i in range(nsec):
+                  o=opt+struct.unpack_from('<H',d,pe+20)[0]+i*40
+                  vs,va,rs,rp=struct.unpack_from('<IIII',d,o+8); secs.append((va,vs,rp,rs))
+              def off(rva):
+                  for va,vs,rp,rs in secs:
+                      if va<=rva<va+max(vs,rs): return rp+(rva-va)
+                  return rva
+              names=[]; o=off(imp_rva)
+              while True:
+                  vals=struct.unpack_from('<IIIII',d,o)
+                  if not any(vals): break
+                  no=off(vals[3]); end=d.index(b'\0',no)
+                  names.append(d[no:end].decode()); o+=20
+              return names
+          bundled={os.path.basename(x).lower() for x in glob.glob('vendor/ucrt/*.dll')}
+          targets=[]
+          base=sys.base_prefix
+          for pat in [base+'/python38.dll',base+'/DLLs/_socket.pyd',base+'/DLLs/_ssl.pyd','vendor/ffmpeg.exe']:
+              if os.path.isfile(pat): targets.append(pat)
+          targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt5/bin/Qt5Core.dll'))
+          bad=[]
+          for t in targets:
+              imps=[x.lower() for x in imports(t)]
+              print(t, [x for x in imps if x.startswith('api-ms')])
+              for x in imps:
+                  if x.startswith('api-ms-win-crt-') and x not in bundled: bad.append((t,x))
+                  if x.startswith('api-ms-win-core-path'): bad.append((t,x))
+          print('bundled ucrt',sorted(bundled))
+          if bad: raise SystemExit('uncovered imports %r'%bad)
+          print('pe-imports-ok')
+          '@ | Set-Content pe_check.py -Encoding utf8
+          python pe_check.py
       - name: Build ConnectDL-Windows7.exe
         shell: pwsh
         env:
@@ -238,7 +312,10 @@ jobs:
           # are checked from the PyInstaller build TOC instead.
           $toc = Get-ChildItem build -Recurse -Filter '*.toc' | Get-Content -Raw
           if ($toc -match 'python312|python311|python310|python39') { throw "modern python leaked into Win7 build" }
-          Write-Host "toc python check ok"
+          foreach ($need in 'ucrtbase.dll','api-ms-win-crt-runtime-l1-1-0.dll','vcruntime140.dll') {
+            if ($toc -notmatch [regex]::Escape($need)) { throw "UCRT $need not bundled in exe TOC" }
+          }
+          Write-Host "toc python+UCRT check ok"
           python -c "import sys; print(sys.version)"
       - name: Smoke test Win7 exe (cp1252, on-demand LO)
         timeout-minutes: 10
