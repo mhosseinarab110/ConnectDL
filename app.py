@@ -152,13 +152,13 @@ def _lo_ssl_context():
 
 # --- LibreOffice on-demand (Windows) ---
 # LO is NOT inside the exe anymore (it dominated size/startup).
-# CI builds the stripped subset as ConnectDL-LibreOffice.zip in the
+# CI builds the stripped subset as ConnectDL-LibreOffice-v0.1.0.zip in the
 # same release and embeds lo-bundle.json (pinned version + SHA256 +
 # size) into the exe. First PPTX class downloads it once into
 # %LOCALAPPDATA%\ConnectDL\libreoffice (hidden AppData), verifies
 # the hash, extracts there; later versions reuse it when the
 # version/hash still match. Linux keeps using system soffice.
-LO_ASSET_NAME = "ConnectDL-LibreOffice.zip"
+LO_ASSET_NAME = "ConnectDL-LibreOffice-v0.1.0.zip"
 LO_DEFAULT_URL = ("https://github.com/mhosseinarab110/ConnectDL/"
                   "releases/download/v0.1.0/" + LO_ASSET_NAME)
 
