@@ -1,4 +1,4 @@
-name: Build ConnectDL.exe (Windows)
+name: Build ConnectDL-v0.1.0.exe (Windows)
 on:
   workflow_dispatch:
   push:
@@ -50,18 +50,18 @@ jobs:
           # a separate release asset, downloaded once on first PPTX
           # need into %LOCALAPPDATA%\ConnectDL. Manifest with pinned
           # version+SHA256+size is embedded into the exe below.
-          Compress-Archive -Path vendor\libreoffice\* -DestinationPath ConnectDL-LibreOffice.zip -CompressionLevel Optimal
-          $zip = Get-Item ConnectDL-LibreOffice.zip
+          Compress-Archive -Path vendor\libreoffice\* -DestinationPath ConnectDL-LibreOffice-v0.1.0.zip -CompressionLevel Optimal
+          $zip = Get-Item ConnectDL-LibreOffice-v0.1.0.zip
           $sha = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
           $ver = (& "C:\Program Files\LibreOffice\program\soffice.com" --version 2>$null | Select-Object -First 1)
           if (-not $ver) { $ver = "unknown" }
           $ver = ($ver -replace '^LibreOffice\s+','').Trim()
           $manifest = [ordered]@{
-            asset = "ConnectDL-LibreOffice.zip"
+            asset = "ConnectDL-LibreOffice-v0.1.0.zip"
             version = $ver
             sha256 = $sha
             size = $zip.Length
-            url = "https://github.com/mhosseinarab110/ConnectDL/releases/download/v0.1.0/ConnectDL-LibreOffice.zip"
+            url = "https://github.com/mhosseinarab110/ConnectDL/releases/download/v0.1.0/ConnectDL-LibreOffice-v0.1.0.zip"
           }
           $manifest | ConvertTo-Json | Set-Content lo-bundle.json -Encoding utf8
           Get-Content lo-bundle.json
@@ -69,11 +69,13 @@ jobs:
       - name: Make icon.ico
         shell: pwsh
         run: python -c "from PIL import Image; Image.open('icon.png').save('icon.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
-      - name: Build ConnectDL.exe (onefile, no LibreOffice inside)
+      - name: Build ConnectDL-v0.1.0.exe (onefile, no LibreOffice inside)
         shell: pwsh
+        env:
+          CONNECTDL_EXE_NAME: ConnectDL-v0.1.0
         run: |
           pyinstaller --noconfirm ConnectDL.spec
-          $exe = Get-Item dist\ConnectDL.exe
+          $exe = Get-Item dist\ConnectDL-v0.1.0.exe
           $exe | Select-Object Name,Length,@{n='MB';e={[math]::Round($_.Length/1MB)}}
           if ($exe.Length -gt 300MB) { throw "exe still too big ($($exe.Length) bytes): LibreOffice must not be bundled" }
           Write-Host "exe bytes=$($exe.Length)"
@@ -84,13 +86,13 @@ jobs:
           PYTHONIOENCODING: cp1252
           QT_QPA_PLATFORM: offscreen
         run: |
-          $env:CONNECTDL_LO_TEST_ZIP = "$PWD\ConnectDL-LibreOffice.zip"
+          $env:CONNECTDL_LO_TEST_ZIP = "$PWD\ConnectDL-LibreOffice-v0.1.0.zip"
           $env:CONNECTDL_LO_TEST_PPTX = "$PWD\smoke.pptx"
           $env:CONNECTDL_LO_HOME = "$PWD\lo-cache-test"
-          $p = Start-Process dist\ConnectDL.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke-help.txt -RedirectStandardError smoke-help-err.txt
+          $p = Start-Process dist\ConnectDL-v0.1.0.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke-help.txt -RedirectStandardError smoke-help-err.txt
           Start-Sleep -Seconds 3; Write-Host "cwd=$PWD"; Get-ChildItem -Recurse -Filter 'selftest*.txt' | Select-Object FullName,Length; Get-ChildItem -Recurse -Filter selftest.txt -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.FullName; Get-Content $_.FullName }; Get-Content smoke-help.txt -ErrorAction SilentlyContinue | Select-Object -First 5
           Get-Content smoke-help-err.txt -ErrorAction SilentlyContinue | Select-Object -First 20
-          if ($p.ExitCode -ne 0) { throw "ConnectDL.exe --selftest failed exit=$($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) { throw "ConnectDL-v0.1.0.exe --selftest failed exit=$($p.ExitCode)" }
           $st = Get-Content selftest.txt -Raw -Encoding UTF8
           if ($st -notmatch 'OK') { throw "selftest.txt not OK: $st" }
           if ($st -notmatch ([char]0x0646)) { throw "Persian log line missing under cp1252: $st" }
@@ -101,8 +103,8 @@ jobs:
         with:
           name: ConnectDL-exe
           path: |
-            dist/ConnectDL.exe
-            ConnectDL-LibreOffice.zip
+            dist/ConnectDL-v0.1.0.exe
+            ConnectDL-LibreOffice-v0.1.0.zip
             lo-bundle.json
             selftest-gui.png
             selftest.txt
@@ -112,7 +114,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload v0.1.0 dist/ConnectDL.exe ConnectDL-LibreOffice.zip --clobber --repo $env:GITHUB_REPOSITORY
+          gh release upload v0.1.0 dist/ConnectDL-v0.1.0.exe ConnectDL-LibreOffice-v0.1.0.zip --clobber --repo $env:GITHUB_REPOSITORY
+          foreach ($old in 'ConnectDL.exe','ConnectDL-LibreOffice.zip') { gh release delete-asset v0.1.0 $old --yes --repo $env:GITHUB_REPOSITORY 2>$null; Write-Host "removed old asset $old (if present)" }
           gh release view v0.1.0 --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[] | "\(.name) \(.size)"'
   build-windows7:
     # Windows 7 SP1 64-bit: Python 3.8.10 (last Win7 Python),
@@ -236,15 +239,15 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item vendor\ucrt\*.dll vendor\libreoffice\program\ -Force
-          Compress-Archive -Path vendor\libreoffice\* -DestinationPath ConnectDL-LibreOffice-Windows7.zip -CompressionLevel Optimal
-          $zip = Get-Item ConnectDL-LibreOffice-Windows7.zip
+          Compress-Archive -Path vendor\libreoffice\* -DestinationPath ConnectDL-LibreOffice-Windows7-v0.1.0.zip -CompressionLevel Optimal
+          $zip = Get-Item ConnectDL-LibreOffice-Windows7-v0.1.0.zip
           $sha = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
           $manifest = [ordered]@{
-            asset = "ConnectDL-LibreOffice-Windows7.zip"
+            asset = "ConnectDL-LibreOffice-Windows7-v0.1.0.zip"
             version = "7.6.6"
             sha256 = $sha
             size = $zip.Length
-            url = "https://github.com/mhosseinarab110/ConnectDL/releases/download/v0.1.0/ConnectDL-LibreOffice-Windows7.zip"
+            url = "https://github.com/mhosseinarab110/ConnectDL/releases/download/v0.1.0/ConnectDL-LibreOffice-Windows7-v0.1.0.zip"
           }
           $manifest | ConvertTo-Json | Set-Content lo-bundle.json -Encoding utf8
           Get-Content lo-bundle.json
@@ -296,13 +299,13 @@ jobs:
           print('pe-imports-ok')
           '@ | Set-Content pe_check.py -Encoding utf8
           python pe_check.py
-      - name: Build ConnectDL-Windows7.exe
+      - name: Build ConnectDL-Windows7-v0.1.0.exe
         shell: pwsh
         env:
-          CONNECTDL_EXE_NAME: ConnectDL-Windows7
+          CONNECTDL_EXE_NAME: ConnectDL-Windows7-v0.1.0
         run: |
           pyinstaller --noconfirm ConnectDL.spec
-          $exe = Get-Item dist\ConnectDL-Windows7.exe
+          $exe = Get-Item dist\ConnectDL-Windows7-v0.1.0.exe
           if ($exe.Length -gt 300MB) { throw "exe too big: $($exe.Length)" }
           Write-Host "exe bytes=$($exe.Length)"
       - name: PE import check (no Win10-only api-ms-win-core-path)
@@ -324,10 +327,10 @@ jobs:
           PYTHONIOENCODING: cp1252
           QT_QPA_PLATFORM: offscreen
         run: |
-          $env:CONNECTDL_LO_TEST_ZIP = "$PWD\ConnectDL-LibreOffice-Windows7.zip"
+          $env:CONNECTDL_LO_TEST_ZIP = "$PWD\ConnectDL-LibreOffice-Windows7-v0.1.0.zip"
           $env:CONNECTDL_LO_TEST_PPTX = "$PWD\smoke.pptx"
           $env:CONNECTDL_LO_HOME = "$PWD\lo-cache-test7"
-          $p = Start-Process dist\ConnectDL-Windows7.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke7.txt -RedirectStandardError smoke7-err.txt
+          $p = Start-Process dist\ConnectDL-Windows7-v0.1.0.exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow -RedirectStandardOutput smoke7.txt -RedirectStandardError smoke7-err.txt
           Get-Content smoke7-err.txt -ErrorAction SilentlyContinue | Select-Object -First 20
           if ($p.ExitCode -ne 0) { throw "Win7 exe --selftest failed exit=$($p.ExitCode)" }
           $st = Get-Content selftest.txt -Raw -Encoding UTF8
@@ -338,8 +341,8 @@ jobs:
         with:
           name: ConnectDL-Windows7-exe
           path: |
-            dist/ConnectDL-Windows7.exe
-            ConnectDL-LibreOffice-Windows7.zip
+            dist/ConnectDL-Windows7-v0.1.0.exe
+            ConnectDL-LibreOffice-Windows7-v0.1.0.zip
             lo-bundle.json
             selftest-gui.png
             selftest.txt
@@ -349,5 +352,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload v0.1.0 dist/ConnectDL-Windows7.exe ConnectDL-LibreOffice-Windows7.zip --clobber --repo $env:GITHUB_REPOSITORY
+          gh release upload v0.1.0 dist/ConnectDL-Windows7-v0.1.0.exe ConnectDL-LibreOffice-Windows7-v0.1.0.zip --clobber --repo $env:GITHUB_REPOSITORY
+          foreach ($old in 'ConnectDL-Windows7.exe','ConnectDL-LibreOffice-Windows7.zip') { gh release delete-asset v0.1.0 $old --yes --repo $env:GITHUB_REPOSITORY 2>$null; Write-Host "removed old asset $old (if present)" }
           gh release view v0.1.0 --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[] | "\(.name) \(.size)"'
