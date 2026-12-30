@@ -161,9 +161,17 @@ jobs:
           }
           if (-not $soffice) {
             Write-Host "MSI route failed; trying PortableApps 7.6.7 mirror"
-            $pafUrls = @(
-              "https://download.nus.edu.sg/mirror/tdf/libreoffice/portable/7.6.7/LibreOfficePortable_7.6.7_MultilingualStandard.paf.exe",
-              "http://ftp.wh2.tu-dresden.de/pub/mirrors/libreoffice/portable/7.6.7/LibreOfficePortable_7.6.7_MultilingualStandard.paf.exe")
+            $pafUrls = @()
+            foreach ($base in @("https://download.nus.edu.sg/mirror/tdf/libreoffice/portable/7.6.7/",
+                                "http://ftp.wh2.tu-dresden.de/pub/mirrors/libreoffice/portable/7.6.7/")) {
+              try {
+                $html = (Invoke-WebRequest $base -UseBasicParsing).Content
+                $m = [regex]::Matches($html, 'href="([^"]+\.paf\.exe)"')
+                foreach ($x in $m) { $pafUrls += ($base + $x.Groups[1].Value) }
+                Write-Host "index $base files=$($m.Count)"
+              } catch { Write-Host "index failed $base : $($_.Exception.Message)" }
+            }
+            Write-Host "paf candidates: $($pafUrls -join ' | ')"
             foreach ($u in $pafUrls) {
               curl.exe -L --fail -A "Mozilla/5.0" -o lo.paf.exe $u
               if ($LASTEXITCODE -eq 0) { Write-Host "got $u"; break }
