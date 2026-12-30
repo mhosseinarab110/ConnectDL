@@ -41,7 +41,15 @@ a = Analysis(
     hiddenimports=['certifi', 'fitz', 'wave', 'chunk', 'audioop', 'argparse', 'base64', 'concurrent.futures', 'datetime', 'glob', 'hashlib', 'html', 'http.client', 'http.cookiejar', 'json', 'os', 'queue', 're', 'select', 'shutil', 'signal', 'socket', 'ssl', 'struct', 'subprocess', 'sys', 'tempfile', 'threading', 'time', 'urllib.error', 'urllib.parse', 'urllib.request', 'xml.etree.ElementTree', 'zipfile', 'inspect', 'runpy', 'importlib.util', 'zlib', 'encodings.idna', 'http.cookies', 'email.message', 'mimetypes', '_ssl', '_socket', 'selectors', 'concurrent', 'xml.etree'],
     hookspath=[],
     runtime_hooks=[],
-    excludes=["tkinter"],
+    # Win7 build (CONNECTDL_QT=pyqt5) must contain no PyQt6/Qt6
+    # at all: importing Qt6 on Win7 dies 0xc0000139. Main build
+    # conversely excludes PyQt5.
+    excludes=(["tkinter", "PyQt6", "PyQt6.QtCore",
+               "PyQt6.QtGui", "PyQt6.QtWidgets"]
+              if os.environ.get("CONNECTDL_QT", "").lower()
+              in ("pyqt5", "qt5", "windows7", "win7")
+              else ["tkinter", "PyQt5", "PyQt5.QtCore",
+                    "PyQt5.QtGui", "PyQt5.QtWidgets"]),
     noarchive=False,
 )
 # PyInstaller Analysis filters UCRT/api-ms DLLs out of datas/binaries
@@ -55,6 +63,7 @@ for _n in _ucrt_dlls:
 # silent Win7 startup death; never rely on hook collection alone.
 try:
     import glob as _glob
+    assert os.environ.get('CONNECTDL_QT','').lower() in ('pyqt5','qt5','windows7','win7')
     import PyQt5 as _pyqt5
     _qt_root=os.path.dirname(_pyqt5.__file__)
     for _pat in ("Qt5/plugins/platforms/*.dll",
