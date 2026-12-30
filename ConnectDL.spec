@@ -25,11 +25,10 @@ if os.path.isfile("lo-bundle.json"):
 # bundle app-local at extraction root (python/Qt) and tools/
 # (ffmpeg/ffprobe). Empty/absent on Win10/11 build.
 _ucrt_dir=os.path.join("vendor","ucrt")
+_ucrt_dlls=[]
 if os.path.isdir(_ucrt_dir):
-    for _n in sorted(os.listdir(_ucrt_dir)):
-        if _n.lower().endswith(".dll"):
-            datas.append((os.path.join(_ucrt_dir,_n),"."))
-            datas.append((os.path.join(_ucrt_dir,_n),"tools"))
+    _ucrt_dlls=[_n for _n in sorted(os.listdir(_ucrt_dir))
+                if _n.lower().endswith(".dll")]
 
 a = Analysis(
     ["app.py"],
@@ -45,6 +44,13 @@ a = Analysis(
     excludes=["tkinter"],
     noarchive=False,
 )
+# PyInstaller Analysis filters UCRT/api-ms DLLs out of datas/binaries
+# (assumes OS provides them; clean Win7 does not). Append raw DATA
+# entries after Analysis so they really land in the onefile.
+for _n in _ucrt_dlls:
+    _p=os.path.abspath(os.path.join(_ucrt_dir,_n))
+    a.datas.append((_n,_p,"DATA"))
+    a.datas.append((os.path.join("tools",_n),_p,"DATA"))
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
