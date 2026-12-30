@@ -142,11 +142,29 @@ jobs:
       - name: Download + extract LibreOffice 7.6.7.2 MSI (no install)
         shell: pwsh
         run: |
-          Invoke-WebRequest https://downloadarchive.documentfoundation.org/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7.2_Win_x86-64.msi -OutFile lo.msi
-          $p = Start-Process msiexec.exe -ArgumentList '/a',"$PWD\lo.msi",'/qb',"TARGETDIR=$PWD\lo-admin" -Wait -PassThru -NoNewWindow
-          Write-Host "msiexec exit=$($p.ExitCode)"
-          $soffice = Get-ChildItem lo-admin -Recurse -Filter soffice.com | Select-Object -First 1
-          if (-not $soffice) { throw "soffice.com not found in MSI admin image" }
+          $urls = @(
+            "https://downloadarchive.documentfoundation.org/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7.2_Win_x86-64.msi",
+            "https://download.documentfoundation.org/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7.2_Win_x86-64.msi",
+            "https://downloadarchive.documentfoundation.org/libreoffice/old/7.6.7.2/win/x86_64/LibreOffice_7.6.7_Win_x86-64.msi")
+          $ok = $false
+          foreach ($u in $urls) {
+            try { Invoke-WebRequest $u -OutFile lo.msi; $ok = $true; Write-Host "got $u"; break }
+            catch { Write-Host "failed $u : $($_.Exception.Message)" }
+          }
+          if ($ok) {
+            $p = Start-Process msiexec.exe -ArgumentList '/a',"$PWD\lo.msi",'/qb',"TARGETDIR=$PWD\lo-admin" -Wait -PassThru -NoNewWindow
+            Write-Host "msiexec exit=$($p.ExitCode)"
+            $soffice = Get-ChildItem lo-admin -Recurse -Filter soffice.com -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $soffice) {
+            Write-Host "MSI route failed; trying choco libreoffice-still 7.6"
+            choco install libreoffice-still --version=7.6.7.2 -y --no-progress
+            if (Test-Path "C:\Program Files\LibreOffice\program\soffice.com") {
+              $soffice = Get-Item "C:\Program Files\LibreOffice\program\soffice.com"
+            }
+          }
+          if (-not $soffice) { throw "LibreOffice 7.6 not obtained" }
+          & $soffice.FullName --version
           $loRoot = $soffice.Directory.Parent.FullName
           Write-Host "LO root=$loRoot"
           python strip-libreoffice.py "$loRoot" vendor\libreoffice
