@@ -37,7 +37,7 @@ a = Analysis(
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
-    name="ConnectDL",
+    name=os.environ.get("CONNECTDL_EXE_NAME", "ConnectDL"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
