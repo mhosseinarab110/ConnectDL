@@ -217,6 +217,26 @@ def lo_cached_soffice(manifest=None):
 class LibreOfficeDownloadCancelled(Exception):
     pass
 
+def _copy_bundled_ucrt(soffice_path):
+    """Win7: soffice needs UCRT beside it; copy bundled app-local
+    UCRT DLLs (if any) into LO program dir. No-op elsewhere."""
+    try:
+        if os.name != "nt" or not soffice_path:
+            return soffice_path
+        _src = globals().get("_MEIPASS") or globals().get("APP_DIR") or os.path.dirname(os.path.abspath(__file__))
+        _dst = os.path.dirname(os.path.abspath(soffice_path))
+        for _n in os.listdir(_src):
+            if _n.lower().startswith(("api-ms-win-crt-", "ucrtbase",
+                                      "vcruntime140", "msvcp140")) \
+                    and _n.lower().endswith(".dll"):
+                _t = os.path.join(_dst, _n)
+                if not os.path.isfile(_t):
+                    shutil.copy2(os.path.join(_src, _n), _t)
+    except Exception:
+        pass
+    return soffice_path
+
+
 def download_libreoffice(progress_cb=None, cancel_cb=None,
                          manifest=None):
     """Download+verify+extract pinned LO zip into AppData cache.
@@ -225,7 +245,7 @@ def download_libreoffice(progress_cb=None, cancel_cb=None,
     _m = manifest or lo_manifest()
     _cached = lo_cached_soffice(_m)
     if _cached:
-        return _cached
+        return _copy_bundled_ucrt(_cached)
     if not _m or not _m.get("sha256"):
         raise RuntimeError("مشخصات بخش پاورپوینت در برنامه نیست")
     _url = os.environ.get("CONNECTDL_LO_URL") or _m.get("url") \
@@ -301,7 +321,7 @@ def download_libreoffice(progress_cb=None, cancel_cb=None,
     _so = _lo_soffice_in(_dest)
     if not _so:
         raise RuntimeError("LibreOffice بعد از بازشدن پیدا نشد")
-    return _so
+    return _copy_bundled_ucrt(_so)
 
 
 def tool_path(name):
