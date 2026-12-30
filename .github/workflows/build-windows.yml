@@ -310,7 +310,7 @@ jobs:
         run: |
           # Onefile exe imports are the bootloader's; bundled DLLs
           # are checked from the PyInstaller build TOC instead.
-          $toc = Get-ChildItem build -Recurse -Filter '*.toc' | Get-Content -Raw
+          $toc = (Get-ChildItem build -Recurse -Filter '*.toc' | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
           if ($toc -match 'python312|python311|python310|python39') { throw "modern python leaked into Win7 build" }
           foreach ($need in 'ucrtbase.dll','api-ms-win-crt-runtime-l1-1-0.dll','vcruntime140.dll') {
             if ($toc -notmatch [regex]::Escape($need)) { throw "UCRT $need not bundled in exe TOC" }
