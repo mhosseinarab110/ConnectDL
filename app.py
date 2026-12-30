@@ -91,41 +91,50 @@ except Exception:
     pass
 
 
-try:
-    from PyQt6.QtCore import (QByteArray, QEasingCurve,
-                              QPropertyAnimation, Qt,
-                              QThread, QTimer, pyqtSignal)
-    from PyQt6.QtGui import (QFont, QFontDatabase, QIcon, QPixmap,
-                             QTextBlockFormat, QTextCursor,
-                             QTextOption)
-    from PyQt6.QtWidgets import (
-        QApplication, QDialog, QFileDialog, QFrame,
-        QGraphicsBlurEffect, QGraphicsOpacityEffect, QGridLayout,
-        QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-        QProgressBar, QPushButton, QSizePolicy, QSlider,
-        QStackedLayout, QStackedWidget, QStyle,
-        QSystemTrayIcon, QVBoxLayout, QWidget)
-    PYQT6_AVAILABLE = True
-    PYQT_VERSION = 6
-    _startup_log('Qt import ok: PyQt6')
-except ImportError:
-    try:
-        # Windows 7 build: PyQt6/Qt6 dropped Win7, PyQt5/Qt5.15 is
-        # the last line that runs there. Same GUI code; scoped Qt6
-        # enum names are aliased onto the flat Qt5 enums below.
+# Qt binding selection. The Windows 7 build must NEVER attempt
+# PyQt6/Qt6: Qt6 dropped Win7, and merely importing a bundled
+# Qt6 DLL there dies with STATUS_ENTRYPOINT_NOT_FOUND
+# (0xc0000139) before the ImportError fallback can run.
+# Force PyQt5 when the build flag says so, when the frozen exe
+# is the Windows7 one, or on Python < 3.9 (Win7 build: 3.7.9).
+_FORCE_PYQT5 = (
+    os.environ.get("CONNECTDL_QT", "").strip().lower()
+    in ("pyqt5", "qt5", "windows7", "win7")
+    or "windows7" in os.path.basename(sys.executable).lower()
+    or sys.version_info < (3, 9))
+
+def _import_qt(binding):
+    if binding == 6:
+        from PyQt6.QtCore import (QByteArray, QEasingCurve,
+                                  QPropertyAnimation, Qt,
+                                  QThread, QTimer, pyqtSignal)
+        from PyQt6.QtGui import (QFont, QFontDatabase, QIcon,
+                                 QPixmap, QTextBlockFormat,
+                                 QTextCursor, QTextOption)
+        from PyQt6.QtWidgets import (
+            QApplication, QDialog, QFileDialog, QFrame,
+            QGraphicsBlurEffect, QGraphicsOpacityEffect,
+            QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+            QMessageBox, QPlainTextEdit, QProgressBar,
+            QPushButton, QSizePolicy, QSlider, QStackedLayout,
+            QStackedWidget, QStyle, QSystemTrayIcon,
+            QVBoxLayout, QWidget)
+    else:
         from PyQt5.QtCore import (QByteArray, QEasingCurve,
                                   QPropertyAnimation, Qt,
                                   QThread, QTimer, pyqtSignal)
-        from PyQt5.QtGui import (QFont, QFontDatabase, QIcon, QPixmap,
-                                 QTextBlockFormat, QTextCursor,
-                                 QTextOption)
+        from PyQt5.QtGui import (QFont, QFontDatabase, QIcon,
+                                 QPixmap, QTextBlockFormat,
+                                 QTextCursor, QTextOption)
         from PyQt5.QtWidgets import (
             QApplication, QDialog, QFileDialog, QFrame,
-            QGraphicsBlurEffect, QGraphicsOpacityEffect, QGridLayout,
-            QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-            QProgressBar, QPushButton, QSizePolicy, QSlider,
-            QStackedLayout, QStackedWidget, QStyle,
-            QSystemTrayIcon, QVBoxLayout, QWidget)
+            QGraphicsBlurEffect, QGraphicsOpacityEffect,
+            QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+            QMessageBox, QPlainTextEdit, QProgressBar,
+            QPushButton, QSizePolicy, QSlider, QStackedLayout,
+            QStackedWidget, QStyle, QSystemTrayIcon,
+            QVBoxLayout, QWidget)
+        # Alias scoped Qt6 enum names onto flat Qt5 enums.
         for _cls, _names in (
                 (Qt, ("AlignmentFlag", "LayoutDirection",
                       "Orientation", "TextInteractionFlag")),
@@ -140,13 +149,25 @@ except ImportError:
                         setattr(_cls, _n, _cls)
                     except Exception:
                         pass
+    return locals()
+
+PYQT6_AVAILABLE = False
+PYQT_VERSION = 0
+_qt_order = (5,) if _FORCE_PYQT5 else (6, 5)
+for _binding in _qt_order:
+    try:
+        _startup_log("Qt import trying: PyQt%d%s" % (
+            _binding, " (forced, PyQt6 skipped)"
+            if _FORCE_PYQT5 else ""))
+        globals().update(_import_qt(_binding))
         PYQT6_AVAILABLE = True
-        PYQT_VERSION = 5
-        _startup_log('Qt import ok: PyQt5 (Win7 build)')
+        PYQT_VERSION = _binding
+        _startup_log("Qt import ok: PyQt%d%s" % (
+            _binding, " (Win7 build)" if _binding == 5 else ""))
+        break
     except ImportError as _qt_err:
-        PYQT6_AVAILABLE = False
-        PYQT_VERSION = 0
-        _startup_log('Qt import FAILED: %r' % (_qt_err,))
+        _startup_log("Qt import PyQt%d FAILED: %r"
+                     % (_binding, _qt_err))
 
 
 def _force_utf8_stdio():
@@ -5577,10 +5598,11 @@ def gui_main(argv=None):
         _roots = [r for r in (getattr(sys, "_MEIPASS", None),
                  os.path.dirname(os.path.abspath(sys.executable))) if r]
         for _root in _roots:
-            for _rel in (os.path.join("PyQt5", "Qt5", "plugins"),
-                         os.path.join("PyQt5", "Qt", "plugins"),
-                         os.path.join("PyQt6", "Qt6", "plugins"),
-                         "plugins"):
+            _qt_rels = ((os.path.join("PyQt5", "Qt5", "plugins"),
+                         os.path.join("PyQt5", "Qt", "plugins"))
+                        if PYQT_VERSION == 5 else
+                        (os.path.join("PyQt6", "Qt6", "plugins"),))
+            for _rel in _qt_rels + ("plugins",):
                 _plug = os.path.join(_root, _rel)
                 _plat = os.path.join(_plug, "platforms")
                 if os.path.isdir(_plat):
