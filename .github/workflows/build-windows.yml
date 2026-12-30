@@ -118,7 +118,10 @@ jobs:
           foreach ($old in 'ConnectDL.exe','ConnectDL-LibreOffice.zip') { gh release delete-asset v0.1.0 $old --yes --repo $env:GITHUB_REPOSITORY 2>$null; Write-Host "removed old asset $old (if present)" }
           gh release view v0.1.0 --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[] | "\(.name) \(.size)"'
   build-windows7:
-    # Windows 7 SP1 64-bit: Python 3.8.10 (last Win7 Python),
+    # Windows 7 SP1 64-bit: Python 3.7.9 (3.8 uses AddDllDirectory/
+    # SetDefaultDllDirectories, absent on clean Win7 without
+    # KB3063858 -> _socket DLL load failed, parameter incorrect;
+    # 3.7.9 proven on Win7 SP1, bugs.python.org issue42339),
     # PyQt5, yt-dlp ffmpeg (Win7 SP1+UCRT), LibreOffice 7.6.7.2.
     # Built/tested on windows-latest; running here does NOT prove
     # Win7 - PE import check below + real Win7 test still needed.
@@ -127,7 +130,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.8.10"
+          python-version: "3.7.9"
       - name: Install Python deps (Win7 pins)
         run: |
           python -m pip install --upgrade "pip<25"
@@ -284,7 +287,7 @@ jobs:
           bundled={os.path.basename(x).lower() for x in glob.glob('vendor/ucrt/*.dll')}
           targets=[]
           base=sys.base_prefix
-          for pat in [base+'/python38.dll',base+'/DLLs/_socket.pyd',base+'/DLLs/_ssl.pyd','vendor/ffmpeg.exe']:
+          for pat in [base+'/python37.dll',base+'/DLLs/_socket.pyd',base+'/DLLs/_ssl.pyd','vendor/ffmpeg.exe']:
               if os.path.isfile(pat): targets.append(pat)
           targets+=glob.glob(os.path.join(sys.prefix,'Lib/site-packages/PyQt5/Qt5/bin/Qt5Core.dll'))
           bad=[]
@@ -314,7 +317,7 @@ jobs:
           # Onefile exe imports are the bootloader's; bundled DLLs
           # are checked from the PyInstaller build TOC instead.
           $toc = (Get-ChildItem build -Recurse -Filter '*.toc' | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
-          if ($toc -match 'python312|python311|python310|python39') { throw "modern python leaked into Win7 build" }
+          if ($toc -match 'python312|python311|python310|python39|python38') { throw "modern python leaked into Win7 build" }
           foreach ($need in 'ucrtbase.dll','api-ms-win-crt-runtime-l1-1-0.dll','vcruntime140.dll') {
             if ($toc -notmatch [regex]::Escape($need)) { throw "UCRT $need not bundled in exe TOC" }
           }
